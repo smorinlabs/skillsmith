@@ -9,7 +9,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Features
 
-* add borg1 lifecycle and verification support ([4a8705a](https://github.com/smorinlabs/skillsmith/commit/4a8705a9d8ab3b0f8661a8e59add15f1c999ae79))
 * add borg1 lifecycle and verification support ([5572471](https://github.com/smorinlabs/skillsmith/commit/557247116f67b5704167af2d290ac9d6f12f350e))
 
 
