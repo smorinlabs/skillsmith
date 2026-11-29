@@ -2,6 +2,7 @@ const SHA_1 = /^[0-9a-f]{40}$/u;
 const SHA_256 = /^[0-9a-f]{64}$/u;
 const P17_VERSION = '1.0.0';
 const P17_TAG = 'v1.0.0';
+const STABLE_RELEASE_VERSION = /^[1-9]\d*\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
 
 export const RELEASE_RUNNER_LABELS = [
   'ubuntu-24.04',
@@ -170,6 +171,22 @@ function requireSha(value: unknown, pattern: RegExp, label: string): string {
   return candidate;
 }
 
+export function validateReleaseTagVersion(
+  tagValue: unknown,
+  versionValue: unknown,
+  label: string,
+): { tag: string; version: string } {
+  const version = string(versionValue, `${label} version`);
+  if (!STABLE_RELEASE_VERSION.test(version)) {
+    fail(`${label} version must be a stable >=1.0.0 SemVer`);
+  }
+  const tag = string(tagValue, `${label} tag`);
+  if (tag !== `v${version}`) {
+    fail(`${label} tag must equal v${version}`);
+  }
+  return { tag, version };
+}
+
 export function validateP17ReleaseIdentity(input: unknown): {
   sha: string;
   tag: 'v1.0.0';
@@ -259,15 +276,15 @@ type ValidReceipt = Readonly<{
   runId: string;
   sha: string;
   status: 'passed';
-  tag: 'v1.0.0';
+  tag: string;
   tests: number;
-  version: '1.0.0';
+  version: string;
 }>;
 
 function releaseReceipt(value: unknown, label: string): ValidReceipt {
   const receipt = record(value, label);
   if (string(receipt.status, `${label} status`) !== 'passed') fail(`${label} did not pass`);
-  if (string(receipt.tag, `${label} tag`) !== P17_TAG) fail(`${label} tag is not v1.0.0`);
+  const { tag, version } = validateReleaseTagVersion(receipt.tag, receipt.version, label);
   const tests = number(receipt.tests, `${label} tests`);
   if (tests === 0) fail(`${label} is empty`);
   const requiredSkips = number(receipt.requiredSkips, `${label} required skips`);
@@ -290,12 +307,9 @@ function releaseReceipt(value: unknown, label: string): ValidReceipt {
     runId: string(receipt.runId, `${label} run ID`),
     sha: requireSha(receipt.sha, SHA_1, `${label} SHA`),
     status: 'passed',
-    tag: P17_TAG,
+    tag,
     tests,
-    version:
-      string(receipt.version, `${label} version`) === P17_VERSION
-        ? P17_VERSION
-        : fail(`${label} version is not 1.0.0`),
+    version,
   };
 }
 
@@ -306,8 +320,8 @@ export function validateReleaseReceiptSet(input: unknown): {
   receiptCount: 5;
   runId: string;
   sha: string;
-  tag: 'v1.0.0';
-  version: '1.0.0';
+  tag: string;
+  version: string;
 } {
   const value = record(input, 'release receipts');
   const common = releaseReceipt(value.common, 'common receipt');
@@ -453,15 +467,12 @@ type PublicationIdentity = Readonly<{
   candidateBundleSha256: string;
   candidateMetadataSha256: string;
   sha: string;
-  tag: 'v1.0.0';
-  version: '1.0.0';
+  tag: string;
+  version: string;
 }>;
 
 function publicationIdentity(value: UnknownRecord, label: string): PublicationIdentity {
-  const tag = string(value.tag, `${label} tag`);
-  if (tag !== P17_TAG) fail(`${label} tag is not v1.0.0`);
-  const version = string(value.version, `${label} version`);
-  if (version !== P17_VERSION) fail(`${label} version is not 1.0.0`);
+  const { tag, version } = validateReleaseTagVersion(value.tag, value.version, label);
   return {
     candidateArtifactId: string(value.candidateArtifactId, `${label} candidate artifact ID`),
     candidateBundleSha256: requireSha(
@@ -475,8 +486,8 @@ function publicationIdentity(value: UnknownRecord, label: string): PublicationId
       `${label} candidate metadata digest`,
     ),
     sha: requireSha(value.sha, SHA_1, `${label} source SHA`),
-    tag: P17_TAG,
-    version: P17_VERSION,
+    tag,
+    version,
   };
 }
 
@@ -552,10 +563,10 @@ type PublicReceipt = Readonly<{
   requiredSkips: 0;
   runner: string;
   sha: string;
-  tag: 'v1.0.0';
+  tag: string;
   upgradeUninstall?: true;
   directUninstall?: true;
-  version: '1.0.0';
+  version: string;
   writesWithinRoots: true;
 }>;
 
@@ -567,10 +578,7 @@ function publicReceipt(
   lifecycle: LifecycleKey = 'upgradeUninstall',
 ): PublicReceipt {
   const receipt = record(value, label);
-  if (string(receipt.tag, `${label} tag`) !== P17_TAG) fail(`${label} tag is not v1.0.0`);
-  if (string(receipt.version, `${label} version`) !== P17_VERSION) {
-    fail(`${label} version is not 1.0.0`);
-  }
+  const { tag, version } = validateReleaseTagVersion(receipt.tag, receipt.version, label);
   if (!boolean(receipt.cleanOwnedPrefix, `${label} clean prefix`))
     fail(`${label} uninstall is dirty`);
   if (!boolean(receipt.completionZshValid, `${label} zsh completion`)) {
@@ -643,16 +651,16 @@ function publicReceipt(
     requiredSkips: 0,
     runner: string(receipt.runner, `${label} runner`),
     sha: requireSha(receipt.sha, SHA_1, `${label} SHA`),
-    tag: P17_TAG,
+    tag,
     [lifecycle]: true,
-    version: P17_VERSION,
+    version,
     writesWithinRoots: true,
   };
 }
 
 export function validatePublicWorkflowReceipts(input: unknown): {
   receiptCount: 4;
-  version: '1.0.0';
+  version: string;
 } {
   const value = record(input, 'public workflow receipts');
   if (!Array.isArray(value.receipts)) fail('public receipts must be an array');
@@ -684,11 +692,11 @@ export function validatePublicWorkflowReceipts(input: unknown): {
       `${receipt.runner} public channels`,
     );
   }
-  return { receiptCount: 4, version: P17_VERSION };
+  return { receiptCount: 4, version: reference.version };
 }
 
 // GitHub-only variants (P24, ADR 0011). They accept only the GitHub channel and reject any
-// deferred npm or Homebrew authority, so a deferred channel cannot slip into v1.0.0.
+// deferred npm or Homebrew authority, so a deferred channel cannot slip into a GitHub-only release.
 
 function rejectDeferredKeys(value: UnknownRecord, keys: readonly string[], label: string): void {
   for (const key of keys) {
@@ -759,7 +767,7 @@ export function validateGithubOnlyPublicationReadiness(input: unknown): Publicat
 
 export function validateGithubOnlyPublicReceipts(input: unknown): {
   receiptCount: 4;
-  version: '1.0.0';
+  version: string;
 } {
   const value = record(input, 'public workflow receipts');
   if (!Array.isArray(value.receipts)) fail('public receipts must be an array');
@@ -786,5 +794,5 @@ export function validateGithubOnlyPublicReceipts(input: unknown): {
     }
     requireExactSet(receipt.channels, ['direct'], `${receipt.runner} public channels`);
   }
-  return { receiptCount: 4, version: P17_VERSION };
+  return { receiptCount: 4, version: reference.version };
 }

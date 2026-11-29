@@ -1,7 +1,8 @@
 # Release process
 
-Skillsmith prepares releases with Release Please and promotes one validated candidate. `v1.0.0` is a
-GitHub Release only, with ad-hoc signed (not notarized) macOS binaries
+Skillsmith prepares releases with Release Please and promotes one validated candidate. Starting at
+`v1.0.0` (and extended to post-`1.0.0` stable releases on 2026-11-29), releases ship as GitHub
+Releases only, with ad-hoc signed (not notarized) macOS binaries
 ([ADR 0011](adr/0011-github-only-v1-release.md), amending [ADR 0010](adr/0010-release-validation-and-publication.md)).
 npm, Homebrew, and Apple signing start at the first signed release.
 
@@ -117,5 +118,8 @@ that attribute.
 
 ## After 1.0
 
-`release.yml` still hardcodes `v1.0.0`. Generalize it before merging any later release PR. npm and
-Homebrew return with Apple signing by restoring the jobs that ADR 0011 links.
+`.github/workflows/release.yml`, `scripts/release-check.ts`, and `scripts/release-gates.ts` accept
+any stable `vX.Y.Z` (`>= v1.0.0`) tag under the GitHub-only unsigned-macOS flow (ADR 0011, extended
+on 2026-11-29). For each new release, update the five owner attestation repository variables to the
+new release PR's merge commit SHA and approve `release-candidate` and `github-release` (preflight
+and publish). npm and Homebrew return with Apple signing by restoring the jobs that ADR 0011 links.

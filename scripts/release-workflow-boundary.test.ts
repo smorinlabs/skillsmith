@@ -407,6 +407,36 @@ function assertPublicValidationRunnerAssumptions(workflow: Workflow): void {
   );
 }
 
+function assertParameterizedReleaseVersion(workflow: Workflow, text: string): void {
+  boundary(
+    !/\bv?1\.0\.0\b/u.test(text),
+    'release.yml must derive version from the tag instead of hardcoding 1.0.0',
+  );
+  const guard = job(workflow, 'guard');
+  boundary(
+    guard.outputs?.version === '${{ steps.guard.outputs.version }}',
+    'guard must publish the validated version output',
+  );
+  boundary(
+    /grep -Eq '\^v\[1-9\]\[0-9\]\*\\\.\(0\|\[1-9\]\[0-9\]\*\)\\\.\(0\|\[1-9\]\[0-9\]\*\)\$'/u.test(
+      commands(guard),
+    ),
+    'guard must enforce stable >= v1.0.0 SemVer tags',
+  );
+  for (const name of ['candidate', 'retained-candidate', 'candidate-source', 'public-validation']) {
+    boundary(
+      JSON.stringify(job(workflow, name)).includes('needs.guard.outputs.version'),
+      `${name} must consume needs.guard.outputs.version`,
+    );
+  }
+  boundary(
+    JSON.stringify(job(workflow, 'github-publish')).includes(
+      'skillsmith-${{ needs.guard.outputs.tag }}-*.tar.gz',
+    ),
+    'github-publish must attest the tagged release archives',
+  );
+}
+
 describe('release workflow boundary', () => {
   test('the draft release is resolved once by ID, by a job that cannot run code or mutate', async () => {
     const text = await source('.github/workflows/release.yml');
@@ -661,5 +691,26 @@ describe('release workflow boundary', () => {
       const mutatedText = mutate(copy) ?? text;
       expect(() => assertGithubOnlyGraph(copy, mutatedText), diagnostic).toThrow(diagnostic);
     }
+  });
+
+  test('release.yml derives the version from any stable >= v1.0.0 tag instead of hardcoding v1.0.0', async () => {
+    const text = await source('.github/workflows/release.yml');
+    const workflow = parse(text);
+    expect(() => assertParameterizedReleaseVersion(workflow, text)).not.toThrow();
+    expect(() =>
+      assertParameterizedReleaseVersion(workflow, `${text}\n# test "$RELEASE_TAG" = 'v1.0.0'`),
+    ).toThrow('hardcoding 1.0.0');
+    const missingOutput = clone(workflow);
+    if (missingOutput.jobs.guard?.outputs) missingOutput.jobs.guard.outputs.version = '';
+    expect(() => assertParameterizedReleaseVersion(missingOutput, text)).toThrow(
+      'guard must publish the validated version output',
+    );
+    const missingConsumer = clone(workflow);
+    for (const step of job(missingConsumer, 'public-validation').steps ?? []) {
+      if (step.env?.RELEASE_VERSION) step.env.RELEASE_VERSION = 'hardcoded';
+    }
+    expect(() => assertParameterizedReleaseVersion(missingConsumer, text)).toThrow(
+      'public-validation must consume needs.guard.outputs.version',
+    );
   });
 });

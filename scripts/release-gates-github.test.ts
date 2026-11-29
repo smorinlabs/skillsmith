@@ -132,4 +132,46 @@ describe('GitHub-only release gates', () => {
     expect(() => validate({ receipts: mutate({ requiredSkips: 1 }) })).toThrow();
     expect(() => validate({ receipts: receipts().slice(1) })).toThrow();
   });
+
+  test('generalized GitHub-only gates accept post-1.0 stable SemVer and reject prereleases or drift', () => {
+    const validateReady = gate('validateGithubOnlyPublicationReadiness');
+    const validatePublic = gate('validateGithubOnlyPublicReceipts');
+    const v110 = { ...identity, tag: 'v1.1.0', version: '1.1.0' };
+    expect(
+      validateReady({
+        candidateRetained: true,
+        external,
+        preflights: [{ ...v110, channel: 'github', state: 'draft-exact', status: 'passed' }],
+      }),
+    ).toMatchObject({ ...v110, mode: 'initial', status: 'passed' });
+    const v110Receipts = ['ubuntu-24.04', 'ubuntu-24.04-arm', 'macos-15', 'macos-15-intel'].map(
+      (runner) => ({ ...publicReceipt(runner), tag: 'v1.1.0', version: '1.1.0' }),
+    );
+    expect(validatePublic({ receipts: v110Receipts })).toEqual({
+      receiptCount: 4,
+      version: '1.1.0',
+    });
+    expect(() =>
+      validatePublic({
+        receipts: v110Receipts.map((receipt, index) =>
+          index === 0 ? { ...receipt, tag: 'v1.0.0', version: '1.0.0' } : receipt,
+        ),
+      }),
+    ).toThrow('identity drift');
+    for (const bad of [
+      { tag: 'v0.9.0', version: '0.9.0' },
+      { tag: 'v1.1.0-rc.1', version: '1.1.0-rc.1' },
+      { tag: 'v1.1.0', version: '1.0.0' },
+    ]) {
+      expect(() =>
+        validateReady({
+          candidateRetained: true,
+          external,
+          preflights: [
+            { ...identity, ...bad, channel: 'github', state: 'draft-exact', status: 'passed' },
+          ],
+        }),
+      ).toThrow();
+    }
+  });
 });

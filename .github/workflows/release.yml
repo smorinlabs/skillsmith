@@ -1,4 +1,4 @@
-name: Release v1.0.0
+name: Release
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       exact_tag:
-        description: Existing exact release tag (P17 requires v1.0.0)
+        description: Existing exact release tag (stable SemVer vX.Y.Z, major >= 1)
         required: true
         type: string
       candidate_run_id:
@@ -35,7 +35,6 @@ concurrency:
 
 env:
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.exact_tag || github.ref_name }}
-  RELEASE_VERSION: 1.0.0
 
 jobs:
   guard:
@@ -45,6 +44,7 @@ jobs:
     outputs:
       sha: ${{ steps.guard.outputs.sha }}
       tag: ${{ steps.guard.outputs.tag }}
+      version: ${{ steps.guard.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -60,7 +60,8 @@ jobs:
         id: guard
         run: |
           set -eu
-          test "$RELEASE_TAG" = 'v1.0.0'
+          printf '%s\n' "$RELEASE_TAG" | grep -Eq '^v[1-9][0-9]*\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          version="${RELEASE_TAG#v}"
           test "$GITHUB_REF" = "refs/tags/$RELEASE_TAG"
           sha="$(git rev-parse "$RELEASE_TAG^{commit}")"
           test "$sha" = "$GITHUB_SHA"
@@ -68,12 +69,13 @@ jobs:
           git merge-base --is-ancestor "$sha" refs/remotes/origin/main
           test "$(git status --porcelain)" = ''
 
-          bun scripts/release-identity.ts --check "$RELEASE_VERSION"
-          grep -Fq "Current version: \`$RELEASE_VERSION\`" docs/commands.md
+          bun scripts/release-identity.ts --check "$version"
+          grep -Fq "Current version: \`$version\`" docs/commands.md
           bun scripts/generate-command-reference.ts --check
           {
             echo "sha=$sha"
             echo "tag=$RELEASE_TAG"
+            echo "version=$version"
           } >> "$GITHUB_OUTPUT"
 
   # GitHub lists draft releases only to tokens with push access, and the get-by-tag endpoint
@@ -188,7 +190,7 @@ jobs:
           tool_bin="$RUNNER_TEMP/release-tools"
           SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-gitleaks.sh
           echo "$tool_bin" >> "$GITHUB_PATH"
-      # v1.0.0 ships ad-hoc signed macOS binaries (ADR 0011); no Apple values are present.
+      # GitHub-only releases ship ad-hoc signed macOS binaries (ADR 0011); no Apple values are present.
       - name: Build, scan, and bundle the unsigned-macOS candidate
         run: |
           bun scripts/build-release.ts --target all --mode release --macos-signing none --output dist/release
@@ -208,6 +210,7 @@ jobs:
       - name: Write immutable candidate identity
         env:
           CANDIDATE_ARTIFACT_ID: ${{ steps.candidate.outputs.artifact-id }}
+          RELEASE_VERSION: ${{ needs.guard.outputs.version }}
         run: |
           jq -n \
             --arg candidateArtifactDigest '${{ steps.candidate.outputs.artifact-digest }}' \
@@ -263,6 +266,8 @@ jobs:
           run-id: ${{ inputs.candidate_run_id }}
           path: retained
       - name: Verify exact retained bytes and reconstruct identity
+        env:
+          RELEASE_VERSION: ${{ needs.guard.outputs.version }}
         run: |
           bundle="$(find retained -type f -name candidate-bundle.tar -print -quit)"
           test -n "$bundle"
@@ -333,6 +338,8 @@ jobs:
           path: source
       - name: Verify the common candidate identity
         id: identity
+        env:
+          RELEASE_VERSION: ${{ needs.guard.outputs.version }}
         run: |
           test -s source/candidate-bundle.tar
           test -s source/candidate-identity.json
@@ -669,7 +676,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > release.json
           test "$(jq -r .tag_name release.json)" = "$RELEASE_TAG"
           test "$(jq -r .prerelease release.json)" = 'false'
-          find dist/release -maxdepth 1 -type f \( -name 'skillsmith-v1.0.0-*.tar.gz' -o -name SHA256SUMS \) -printf '%f\n' | sort > expected-assets.txt
+          find dist/release -maxdepth 1 -type f \( -name "skillsmith-$RELEASE_TAG-*.tar.gz" -o -name SHA256SUMS \) -printf '%f\n' | sort > expected-assets.txt
           test "$(wc -l < expected-assets.txt | tr -d ' ')" = '5'
           jq -r '.assets[].name' release.json | sort > current-assets.txt
           while IFS= read -r name; do
@@ -797,12 +804,13 @@ jobs:
           tar -xf transferred/candidate-bundle.tar
           gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > release.json
           test "$(jq -r .tag_name release.json)" = "$RELEASE_TAG"
-          find dist/release -maxdepth 1 -type f \( -name 'skillsmith-v1.0.0-*.tar.gz' -o -name SHA256SUMS \) -printf '%f\n' | sort > expected-assets.txt
+          find dist/release -maxdepth 1 -type f \( -name "skillsmith-$RELEASE_TAG-*.tar.gz" -o -name SHA256SUMS \) -printf '%f\n' | sort > expected-assets.txt
+          test "$(wc -l < expected-assets.txt | tr -d ' ')" = '5'
           jq -r '.assets[].name' release.json | sort > occupied-assets.txt
           while IFS= read -r name; do
             grep -Fxq "$name" expected-assets.txt || { echo "unexpected GitHub release asset: $name" >&2; exit 1; }
           done < occupied-assets.txt
-          for asset in dist/release/skillsmith-v1.0.0-*.tar.gz dist/release/SHA256SUMS; do
+          for asset in dist/release/skillsmith-"$RELEASE_TAG"-*.tar.gz dist/release/SHA256SUMS; do
             name="${asset##*/}"
             asset_id="$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .id' release.json)"
             if [ -n "$asset_id" ]; then
@@ -824,7 +832,7 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: |
-            dist/release/skillsmith-v1.0.0-*.tar.gz
+            dist/release/skillsmith-${{ needs.guard.outputs.tag }}-*.tar.gz
             dist/release/SHA256SUMS
       - name: Publish the complete draft release
         env:
@@ -832,7 +840,7 @@ jobs:
           RELEASE_ID: ${{ needs.release-lookup.outputs.release-id }}
         run: |
           set -eu
-          for asset in dist/release/skillsmith-v1.0.0-*.tar.gz dist/release/SHA256SUMS; do
+          for asset in dist/release/skillsmith-"$RELEASE_TAG"-*.tar.gz dist/release/SHA256SUMS; do
             gh attestation verify "$asset" \
               --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
@@ -857,7 +865,7 @@ jobs:
   public-validation:
     needs: [guard, candidate-source, github-publish]
     if: ${{ !cancelled() && needs.guard.result == 'success' && needs.candidate-source.result == 'success' && needs.github-publish.result == 'success' }}
-    name: Public v1.0.0 (${{ matrix.runner }})
+    name: Public ${{ needs.guard.outputs.tag }} (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
@@ -890,13 +898,14 @@ jobs:
           CANDIDATE_METADATA_SHA256: ${{ needs.candidate-source.outputs.metadata-sha256 }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_SHA: ${{ needs.guard.outputs.sha }}
+          RELEASE_VERSION: ${{ needs.guard.outputs.version }}
           TARGET: ${{ matrix.target }}
         run: |
           set -eu
           roster="$GITHUB_WORKSPACE/roster/public-command-roster.json"
           jq -e 'type == "array" and length > 0 and all(type == "string")' "$roster" >/dev/null
           root="$RUNNER_TEMP/public-skillsmith"
-          archive="skillsmith-v1.0.0-$TARGET.tar.gz"
+          archive="skillsmith-$RELEASE_TAG-$TARGET.tar.gz"
           mkdir -p "$root/release" "$root/direct" "$root/owned"
           case ":$PATH:" in *":$GITHUB_WORKSPACE:"*) echo 'source checkout is present on the public installation PATH' >&2; exit 1 ;; esac
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$archive" --pattern SHA256SUMS --dir "$root/release"
@@ -1055,10 +1064,12 @@ jobs:
             --arg metadataDigest "$CANDIDATE_METADATA_SHA256" \
             --arg runner '${{ matrix.runner }}' \
             --arg sha "$RELEASE_SHA" \
+            --arg tag "$RELEASE_TAG" \
+            --arg version "$RELEASE_VERSION" \
             --argjson channelBinarySha256 "$channel_digests" \
             --argjson channels "$channels" \
             --argjson commands "$commands" \
-            '{aliasesAdjacent:true,attestationVerified:true,candidateArtifactId:$artifactId,candidateBundleSha256:$digest,candidateMetadataSha256:$metadataDigest,capabilityOrientation:true,channelBinarySha256:$channelBinarySha256,channels:$channels,cleanOwnedPrefix:true,commands:$commands,completionZshValid:true,directChecksumVerified:true,fleetCases:7,noSourceCheckoutOnPath:true,noToolDiagnosis:true,readOnlyMutationExit:4,requiredSkips:0,runner:$runner,sha:$sha,tag:"v1.0.0",directUninstall:true,version:"1.0.0",writesWithinRoots:true}' \
+            '{aliasesAdjacent:true,attestationVerified:true,candidateArtifactId:$artifactId,candidateBundleSha256:$digest,candidateMetadataSha256:$metadataDigest,capabilityOrientation:true,channelBinarySha256:$channelBinarySha256,channels:$channels,cleanOwnedPrefix:true,commands:$commands,completionZshValid:true,directChecksumVerified:true,fleetCases:7,noSourceCheckoutOnPath:true,noToolDiagnosis:true,readOnlyMutationExit:4,requiredSkips:0,runner:$runner,sha:$sha,tag:$tag,directUninstall:true,version:$version,writesWithinRoots:true}' \
             > 'public-${{ matrix.target }}.json'
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

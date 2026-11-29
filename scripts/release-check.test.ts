@@ -106,4 +106,10 @@ describe('release-check package lanes', () => {
     expect(packageLaneTools('npm')).toEqual(['sh', 'git', 'node', 'npm']);
     expect(packageLaneTools('bun')).toEqual(['sh', 'bun', 'git']);
   });
+
+  test('release-check validates dynamic tag/version identity instead of hardcoding v1.0.0', async () => {
+    const sourceText = await readFile(resolve(ROOT, 'scripts/release-check.ts'), 'utf8');
+    expect(sourceText).not.toMatch(/\bv?1\.0\.0\b/u);
+    expect(sourceText).toContain('validateReleaseTagVersion(');
+  });
 });
