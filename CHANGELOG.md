@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [1.1.0](https://github.com/smorinlabs/skillsmith/compare/v1.0.0...v1.1.0) (2026-11-29)
+
+
+### Features
+
+* add borg1 lifecycle and verification support ([5572471](https://github.com/smorinlabs/skillsmith/commit/557247116f67b5704167af2d290ac9d6f12f350e))
+
+
+### Bug Fixes
+
+* **core:** harden borg1 verifier error handling, cleanup, install hint, and docs ([9d768b9](https://github.com/smorinlabs/skillsmith/commit/9d768b96817c06505f767dc04d8d8a23fb5d2a30))
+
 ## [1.0.0](https://github.com/smorinlabs/skillsmith/compare/v0.7.0...v1.0.0) (2026-11-26)
 
 
