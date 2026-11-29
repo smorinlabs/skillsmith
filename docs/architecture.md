@@ -286,9 +286,9 @@ adaptation bundles. The public `Agent`, `registry`, `SUPPORTED_TOOLS`, `VERIFY_T
 └────────────────────────┘
 ```
 
-Currently supported tools: **Claude Code, Codex, Kilo Code, opencode, Muse, Antigravity**. All six support
-inventory and diagnostics; Claude Code, Codex, Muse, and Antigravity additionally own verification and placement
-bundles (Muse and Antigravity in `user` and `custom` scopes). See
+Currently supported tools: **Claude Code, Codex, Kilo Code, opencode, Muse, Antigravity, Borg1**. All seven support
+inventory and diagnostics; Claude Code, Codex, Muse, Antigravity, and Borg1 additionally own verification and placement
+bundles (Muse, Antigravity, and Borg1 in `user` and `custom` scopes). See
 [ADR 0007](adr/0007-tool-adapter-registry.md) for the exact operation/scope matrix and validation
 rules.
 

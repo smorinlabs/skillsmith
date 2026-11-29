@@ -1,5 +1,6 @@
 import { join } from 'node:path';
-import { ok } from '../../result.ts';
+import { errorMessage, genericError } from '../../errors.ts';
+import { err, ok } from '../../result.ts';
 import { DEEP_TIMEOUT_MS, STATIC_TIMEOUT_MS } from '../../verify/constants.ts';
 import { extractVersionToken, modeVerdictFor, toolVerdictFor } from '../../verify/normalize.ts';
 import type {
@@ -321,7 +322,7 @@ const runDeepMode = async (
   const projHome = join(env.xdg.cache, 'skillsmith', 'verify', env.nextId('borg1-proj-home'));
   const projRoot = join(env.xdg.cache, 'skillsmith', 'verify', env.nextId('borg1-project'));
   const privatePaths = [userHome, userProj, projHome, projRoot];
-  try {
+  const execute = async (): Promise<ModeResult> => {
     await env.makeDir(userHome);
     await env.makeDir(userProj);
     await env.makeDir(projHome);
@@ -430,15 +431,33 @@ const runDeepMode = async (
       command: DEEP_COMMAND,
       findings,
     };
+  };
+
+  let result: ModeResult;
+  let hasCleanupError = false;
+  let cleanupError: unknown;
+  try {
+    result = await execute();
   } catch (error) {
     if (opts.signal?.aborted) throw error;
-    return deepErrorResult('exec-error', 'local loader staging or execution failed');
+    result = deepErrorResult('exec-error', 'local loader staging or execution failed');
   } finally {
-    await env.removeTree(userHome);
-    await env.removeTree(userProj);
-    await env.removeTree(projHome);
-    await env.removeTree(projRoot);
+    const cleanupResults = await Promise.allSettled([
+      env.removeTree(userHome),
+      env.removeTree(userProj),
+      env.removeTree(projHome),
+      env.removeTree(projRoot),
+    ]);
+    const firstFailure = cleanupResults.find(
+      (item): item is PromiseRejectedResult => item.status === 'rejected',
+    );
+    if (firstFailure) {
+      cleanupError = firstFailure.reason;
+      hasCleanupError = true;
+    }
   }
+  if (hasCleanupError) throw cleanupError;
+  return result;
 };
 
 type ModeRunner = (
@@ -477,7 +496,12 @@ export const verifyBorg1: ToolVerifier<'borg1'> = async (env, opts) => {
   for (const mode of opts.modes) {
     const runner = MODE_RUNNERS[mode];
     if (!runner) continue;
-    modes.push(await runner(env, binary, opts));
+    try {
+      modes.push(await runner(env, binary, opts));
+    } catch (error) {
+      if (opts.signal?.aborted) throw error;
+      return err(genericError(`borg1 verification failed: ${errorMessage(error)}`, error));
+    }
   }
 
   if (versionDrift) {

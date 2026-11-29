@@ -224,4 +224,55 @@ describe('verifyBorg1 deep mode', () => {
       verdict: null,
     });
   });
+
+  test('attempts cleanup of all four temp roots even when one removeTree fails and returns Result err', async () => {
+    const attempted: string[] = [];
+    const env = fakeInstalled({
+      exec: async (): Promise<ExecResult> => ({
+        code: 1,
+        stdout: '',
+        stderr: 'boom',
+        timedOut: false,
+      }),
+      removeTree: async (p) => {
+        attempted.push(p);
+        if (attempted.length === 1) throw new Error('EACCES removing first temp dir');
+      },
+    });
+    const r = await verifyBorg1(env, {
+      path: join(FIXTURES, 'dummytest'),
+      modes: ['deep'],
+      strict: false,
+    });
+    expect(attempted).toHaveLength(4);
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error.code).toBe('generic');
+    if (r.error.code !== 'generic') return;
+    expect(r.error.message).toContain('EACCES removing first temp dir');
+  });
+
+  test('preserves abort rejection when cleanup also fails', async () => {
+    const controller = new AbortController();
+    const attempted: string[] = [];
+    const env = fakeInstalled({
+      exec: async (): Promise<ExecResult> => {
+        controller.abort(new Error('cancelled-by-caller'));
+        throw new Error('aborted-exec');
+      },
+      removeTree: async (p) => {
+        attempted.push(p);
+        throw new Error('cleanup-should-not-mask-abort');
+      },
+    });
+    await expect(
+      verifyBorg1(env, {
+        path: join(FIXTURES, 'dummytest'),
+        modes: ['deep'],
+        strict: false,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow('aborted-exec');
+    expect(attempted).toHaveLength(4);
+  });
 });

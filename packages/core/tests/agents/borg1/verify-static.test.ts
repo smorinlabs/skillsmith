@@ -239,4 +239,40 @@ describe('verifyBorg1 static mode', () => {
       verdict: null,
     });
   });
+
+  test('converts unexpected filesystem errors into a Result err instead of throwing', async () => {
+    const env = fakeInstalled({
+      listDir: async () => {
+        throw new Error('EACCES reading skills dir');
+      },
+    });
+    const r = await verifyBorg1(env, {
+      path: join(FIXTURES, 'dummytest'),
+      modes: ['static'],
+      strict: false,
+    });
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error.code).toBe('generic');
+    if (r.error.code !== 'generic') return;
+    expect(r.error.message).toContain('EACCES reading skills dir');
+  });
+
+  test('rethrows when aborted during static mode', async () => {
+    const controller = new AbortController();
+    const env = fakeInstalled({
+      exec: async (): Promise<ExecResult> => {
+        controller.abort(new Error('user-cancel'));
+        throw new Error('exec-aborted');
+      },
+    });
+    await expect(
+      verifyBorg1(env, {
+        path: join(FIXTURES, 'dummytest'),
+        modes: ['static'],
+        strict: false,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow('exec-aborted');
+  });
 });

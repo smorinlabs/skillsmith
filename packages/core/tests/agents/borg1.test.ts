@@ -39,7 +39,9 @@ const surface = (
 describe('borg1Agent', () => {
   test('tool identity + installHint', () => {
     expect(borg1Agent.tool).toBe('borg1');
-    expect(borg1Agent.installHint).toContain('cargo install');
+    expect(borg1Agent.installHint).toContain(
+      'cargo install --path <borg1-checkout>/crates/borg1-cli',
+    );
   });
 
   test('descriptor is user+custom lifecycle at order 70', () => {
