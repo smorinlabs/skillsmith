@@ -1,6 +1,6 @@
 # ADR 0011: Ship v1.0.0 as a GitHub Release only, with unsigned macOS binaries
 
-Status: Accepted (amends [ADR 0010](0010-release-validation-and-publication.md) for v1.0.0 only)
+Status: Accepted (amends [ADR 0010](0010-release-validation-and-publication.md) for `v1.0.0`; extended on 2026-11-29 to post-`1.0.0` releases until Apple Developer ID signing, npm, and Homebrew are enabled)
 
 ## Context
 
@@ -52,7 +52,10 @@ to ship `1.0.0` as a GitHub Release only, with decisions D1–D7.
   which forbids subset-channel completion, so the PUB issues stay open.
 - macOS browser downloads are quarantined and blocked by Gatekeeper until cleared. `gh release
   download` is not affected.
-- The release is immutable, so 1.0.0's assets cannot change after publication.
-- `release.yml` still hardcodes `v1.0.0`. It must be generalized before any later release PR merges.
+- The release is immutable, so published release assets cannot change after publication.
+- On 2026-11-29 the owner extended this GitHub-only unsigned-macOS flow to post-`1.0.0` stable
+  releases (`vX.Y.Z`, major `>= 1`, starting with `v1.1.0`), generalizing
+  `.github/workflows/release.yml`, `scripts/release-check.ts`, and `scripts/release-gates.ts` to
+  derive the version from the release tag instead of hardcoding `v1.0.0`.
 - Restoring npm and Homebrew means restoring the deleted jobs, their environments and variables, and
   the all-channel gate calls, with Apple signing.

@@ -16,6 +16,7 @@ import {
   RELEASE_NATIVE_LANES,
   assertPublicCommandRoster,
   validateReleaseReceiptSet,
+  validateReleaseTagVersion,
 } from './release-gates.ts';
 import { type MacosSigning, macosLanePlan } from './release-signing.ts';
 import { parseJUnitSummary } from './run-test-files-serial.ts';
@@ -160,8 +161,8 @@ type CandidateContext = Readonly<{
   macosSigning: MacosSigning;
   runId: string;
   sha: string;
-  tag: 'v1.0.0';
-  version: '1.0.0';
+  tag: string;
+  version: string;
 }>;
 
 async function validateCandidate(): Promise<CandidateContext> {
@@ -173,7 +174,7 @@ async function validateCandidate(): Promise<CandidateContext> {
     'candidate identity',
   );
   const sha = text(identity.sha, 'candidate SHA');
-  const tag = text(identity.tag, 'candidate tag');
+  const { tag, version } = validateReleaseTagVersion(identity.tag, identity.version, 'candidate');
   const bundleSha256 = text(identity.candidateBundleSha256, 'candidate bundle SHA-256');
   const metadataSha256 = text(identity.candidateMetadataSha256, 'candidate metadata SHA-256');
   const macosSigning = text(identity.macosSigning, 'candidate macOS signing mode');
@@ -186,7 +187,7 @@ async function validateCandidate(): Promise<CandidateContext> {
   if (sha !== requiredEnvironment('GITHUB_SHA') || sha !== git(['rev-parse', 'HEAD'])) {
     fail('candidate/check-out SHA mismatch');
   }
-  if (tag !== 'v1.0.0' || tag !== requiredEnvironment('GITHUB_REF_NAME')) {
+  if (tag !== requiredEnvironment('GITHUB_REF_NAME')) {
     fail('candidate/check-out tag mismatch');
   }
   if ((await fileSha256(bundlePath)) !== bundleSha256) fail('candidate bundle SHA-256 mismatch');
@@ -202,7 +203,7 @@ async function validateCandidate(): Promise<CandidateContext> {
   if ((await fileSha256(inventory.metadataPath)) !== metadataSha256) {
     fail('candidate metadata SHA-256 mismatch');
   }
-  if (metadata.version !== '1.0.0' || metadata.tag !== 'v1.0.0' || metadata.commit !== sha) {
+  if (metadata.version !== version || metadata.tag !== tag || metadata.commit !== sha) {
     fail('candidate metadata identity mismatch');
   }
   return {
@@ -215,8 +216,8 @@ async function validateCandidate(): Promise<CandidateContext> {
     macosSigning,
     runId: text(identity.runId, 'candidate run ID'),
     sha,
-    tag: 'v1.0.0',
-    version: '1.0.0',
+    tag,
+    version,
   };
 }
 

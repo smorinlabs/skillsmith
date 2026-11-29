@@ -17,7 +17,7 @@ const requireGate = (
   return gate as (input: unknown) => unknown;
 };
 
-const receipt = (lane: string, receiptArtifactId: string) => ({
+const receipt = (lane: string, receiptArtifactId: string, version = '1.0.0') => ({
   candidateArtifactId: 'candidate-17',
   candidateBundleSha256: DIGEST,
   candidateMetadataSha256: METADATA_DIGEST,
@@ -25,10 +25,10 @@ const receipt = (lane: string, receiptArtifactId: string) => ({
   runId: '44',
   sha: SHA,
   status: 'passed',
-  tag: 'v1.0.0',
+  tag: `v${version}`,
   tests: 1,
   requiredSkips: 0,
-  version: '1.0.0',
+  version,
   lane,
 });
 
@@ -130,6 +130,34 @@ describe('release gate behavioral contracts', () => {
         ),
       }),
     ).toThrow();
+    const validPost10 = {
+      common: receipt('common', 'receipt-common', '1.1.0'),
+      native: [
+        receipt('native-linux-x64', 'receipt-linux-x64', '1.1.0'),
+        receipt('native-linux-arm64', 'receipt-linux-arm64', '1.1.0'),
+        receipt('native-darwin-arm64', 'receipt-darwin-arm64', '1.1.0'),
+        receipt('native-darwin-x64', 'receipt-darwin-x64', '1.1.0'),
+      ],
+    };
+    expect(validate(validPost10)).toMatchObject({
+      candidateBundleSha256: DIGEST,
+      receiptCount: 5,
+      tag: 'v1.1.0',
+      version: '1.1.0',
+    });
+    for (const invalidVersion of ['0.9.0', '1.1.0-rc.1', '01.1.0']) {
+      expect(() =>
+        validate({
+          common: receipt('common', 'receipt-common', invalidVersion),
+          native: [
+            receipt('native-linux-x64', 'receipt-linux-x64', invalidVersion),
+            receipt('native-linux-arm64', 'receipt-linux-arm64', invalidVersion),
+            receipt('native-darwin-arm64', 'receipt-darwin-arm64', invalidVersion),
+            receipt('native-darwin-x64', 'receipt-darwin-x64', invalidVersion),
+          ],
+        }),
+      ).toThrow();
+    }
   });
 
   test('closes executable external readiness plus exact GitHub/npm/tap state under one identity', async () => {
