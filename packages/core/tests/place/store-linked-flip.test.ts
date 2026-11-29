@@ -178,6 +178,7 @@ const makeVerifyReport = (tool: VerifyTool): VerifyReport => {
       codex: '1.0.0',
       muse: '1.0.0',
       antigravity: '1.0.0',
+      borg1: '1.0.0',
     },
     summary: {
       verdict: 'pass',

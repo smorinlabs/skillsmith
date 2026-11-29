@@ -516,6 +516,7 @@ describe('G4A-01 install command contract', () => {
       'opencode',
       'muse',
       'antigravity',
+      'borg1',
     ]);
 
     const automatic = await unwrapInstall(

@@ -62,6 +62,7 @@ describe('EWP-P0A-TS02', () => {
         'opencode',
         'muse',
         'antigravity',
+        'borg1',
       ]);
     }
     const scopes = Object.fromEntries(

@@ -14,7 +14,7 @@ import type {
 import type { ArtifactCodec, ArtifactCodecError, WireCodec } from '@skillsmith/core/contracts';
 import type { LedgerV1Dto } from '@skillsmith/core/contracts/v1';
 
-type ToolId = 'claude-code' | 'codex' | 'muse' | 'antigravity';
+type ToolId = 'claude-code' | 'codex' | 'muse' | 'antigravity' | 'borg1';
 type EntryOrigin =
   | { kind: 'standalone' }
   | {

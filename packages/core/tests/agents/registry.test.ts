@@ -74,7 +74,7 @@ const legacyPlacementBundle = (placement: PlacementBundle): PlacementBundle => (
 });
 
 describe('agents registry', () => {
-  test('listSupportedTools returns all six tools in order', () => {
+  test('listSupportedTools returns all seven tools in order', () => {
     expect(listSupportedTools()).toEqual([
       'claude-code',
       'codex',
@@ -82,6 +82,7 @@ describe('agents registry', () => {
       'opencode',
       'muse',
       'antigravity',
+      'borg1',
     ]);
   });
 
@@ -104,6 +105,7 @@ describe('agents registry', () => {
     expect(toolRegistry.get('codex')?.verification?.gatePolicy.update).toBe('static+deep');
     expect(toolRegistry.get('muse')?.verification?.gatePolicy.update).toBe('static+deep');
     expect(toolRegistry.get('antigravity')?.verification?.gatePolicy.update).toBe('static');
+    expect(toolRegistry.get('borg1')?.verification?.gatePolicy.update).toBe('static+deep');
   });
 
   test('rejects invalid or unsupported update verification policy', () => {

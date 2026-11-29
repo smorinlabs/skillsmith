@@ -573,7 +573,13 @@ describe('undo observation', () => {
 
     expect(observed.ok).toBeTrue();
     if (!observed.ok) return;
-    expect(observed.value.request.tools).toEqual(['claude-code', 'codex', 'muse', 'antigravity']);
+    expect(observed.value.request.tools).toEqual([
+      'claude-code',
+      'codex',
+      'muse',
+      'antigravity',
+      'borg1',
+    ]);
     expect(observed.value.request.scopes).toEqual(['user']);
     expect(observed.value.selection.outcome).toBe('filter-noop');
   });

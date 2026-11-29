@@ -229,6 +229,11 @@ interface NativePackageReceipt extends PackageReceiptBase {
 }
 type PackageReceipt = NpmPackageReceipt | NativePackageReceipt;
 
+// Private source-built tools without public CI download artifacts.
+const CI_UNBUNDLED_TOOL_IDS = new Set<string>(['borg1']);
+const expectedManifestToolIds = () =>
+  toolRegistry.ids.filter((id) => !CI_UNBUNDLED_TOOL_IDS.has(id)).sort();
+
 const validatePrefix = async (): Promise<PackageReceipt[]> => {
   const missing = [];
   for (const tool of manifest.tools) {
@@ -265,7 +270,7 @@ const validatePrefix = async (): Promise<PackageReceipt[]> => {
   expect(receipt.root).toBe(root);
   expect(receipt.prefix).toBe(prefix);
   expect(receipt.manifestSha256).toBe(hash(await readFile(manifestPath)));
-  expect(receipt.packages.map((item) => item.id).sort()).toEqual([...toolRegistry.ids].sort());
+  expect(receipt.packages.map((item) => item.id).sort()).toEqual(expectedManifestToolIds());
   for (const tool of manifest.tools as ManifestTool[]) {
     const item = receipt.packages.find((candidate) => candidate.id === tool.id);
     if (!item) throw new Error(`missing installer receipt row: ${tool.id}`);
@@ -319,7 +324,7 @@ beforeAll(async () => {
   if (mode !== 'absent' && mode !== 'present')
     throw new Error(`invalid agent environment mode: ${mode}`);
   expect(manifest.schemaVersion).toBe(2);
-  expect(manifest.tools.map((tool) => tool.id).sort()).toEqual([...toolRegistry.ids].sort());
+  expect(manifest.tools.map((tool) => tool.id).sort()).toEqual(expectedManifestToolIds());
   expect(new Set(manifest.tools.map((tool) => tool.binary)).size).toBe(6);
   if (reportPath !== undefined) {
     if (

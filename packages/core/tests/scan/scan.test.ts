@@ -24,7 +24,7 @@ describe('detectAll', () => {
     const r = await detectAll(env([]));
     expect(r.ok).toBe(true);
     if (r.ok) {
-      expect(r.value.size).toBe(6);
+      expect(r.value.size).toBe(7);
       for (const t of [
         'claude-code',
         'codex',
@@ -32,6 +32,7 @@ describe('detectAll', () => {
         'opencode',
         'muse',
         'antigravity',
+        'borg1',
       ] as const) {
         expect(r.value.has(t)).toBe(true);
         expect(r.value.get(t)).toEqual([]);

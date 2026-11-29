@@ -212,11 +212,14 @@ export const install = async (args: string[]): Promise<void> => {
       );
     });
   };
+  // Private source-built tools without public CI download artifacts.
+  const ciUnbundledToolIds = new Set<string>(['borg1']);
+  const expectedManifestIds = toolRegistry.ids.filter((id) => !ciUnbundledToolIds.has(id));
   if (
     manifest.schemaVersion !== 2 ||
     !Array.isArray(manifest.tools) ||
     JSON.stringify(manifest.tools.map((tool) => tool.id).sort()) !==
-      JSON.stringify([...toolRegistry.ids].sort()) ||
+      JSON.stringify([...expectedManifestIds].sort()) ||
     new Set(manifest.tools.map((tool) => tool.binary)).size !== manifest.tools.length ||
     manifest.tools.some((tool) => {
       const want = expected[tool.id];
@@ -227,7 +230,7 @@ export const install = async (args: string[]): Promise<void> => {
     })
   ) {
     throw new Error(
-      'agent manifest must match the six registry IDs and exact supported packages/versions',
+      'agent manifest must match the six CI-bundled registry IDs and exact supported packages/versions',
     );
   }
   const hostPlatform = `${process.platform}-${process.arch}`;

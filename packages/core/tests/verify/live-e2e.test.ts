@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { verifyAntigravity } from '../../src/agents/antigravity/verify.ts';
+import { verifyBorg1 } from '../../src/agents/borg1/verify.ts';
 import { verifyClaudeCode } from '../../src/agents/claude-code/verify.ts';
 import { verifyCodex } from '../../src/agents/codex/verify.ts';
 import { verifyMuse } from '../../src/agents/muse/verify.ts';
@@ -365,6 +366,62 @@ describe.skipIf(!E2E)('verify live e2e (real claude/codex/muse/agy CLIs)', () =>
         expect(finding.checkId).toBe('antigravity.load-presence');
         expect(finding.normalizedSeverity).toBe('warning');
       }
+    }, 120_000);
+  });
+
+  describe.skipIf(!Bun.which('borg1'))('borg1', () => {
+    test('static: dummytest — fail verdict; three frontmatter/description diagnostics', async () => {
+      const env = await defaultScanEnv();
+      const r = await verifyBorg1(env, { path: DUMMYTEST, modes: ['static'], strict: false });
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+
+      const mode = requireRan(r.value.modes[0], 'borg1 static dummytest');
+      expect(mode.verdict).toBe('fail');
+      expect(mode.coverage).toEqual({ manifest: false, skills: true });
+      const skillFindings = mode.findings.filter((f) => f.checkId === 'borg1.skill-diagnostic');
+      expect(skillFindings.map((f) => f.file).sort()).toEqual([
+        'skills/bad-nodesc/SKILL.md',
+        'skills/bad-noframe/SKILL.md',
+        'skills/bad-yaml/SKILL.md',
+      ]);
+    }, 120_000);
+
+    test('static: bare-skill (wrapped) — pass verdict with zero findings', async () => {
+      const env = await defaultScanEnv();
+      const r = await verifyPlugin(env, {
+        path: BARE_SKILL,
+        tools: ['borg1'],
+        strict: false,
+      });
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+
+      const borgVerdict = r.value.tools.find((t) => t.tool === 'borg1');
+      const mode = requireRan(borgVerdict?.modes[0], 'borg1 static bare-skill');
+      expect(mode.verdict).toBe('pass');
+      const skillFindings = mode.findings.filter((f) => f.checkId !== 'borg1.version-drift');
+      expect(skillFindings).toEqual([]);
+    }, 120_000);
+
+    test('deep: dummytest — fail verdict; each bad skill reported once per staged scope', async () => {
+      const env = await defaultScanEnv();
+      const r = await verifyBorg1(env, { path: DUMMYTEST, modes: ['deep'], strict: false });
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+
+      const mode = requireRan(r.value.modes[0], 'borg1 deep dummytest');
+      expect(mode.skipReason).toBeNull();
+      expect(mode.verdict).toBe('fail');
+      const errors = mode.findings.filter((f) => f.checkId === 'borg1.skill-diagnostic');
+      expect(errors).toHaveLength(6);
+      expect(new Set(errors.map((f) => f.file))).toEqual(
+        new Set([
+          'skills/bad-nodesc/SKILL.md',
+          'skills/bad-noframe/SKILL.md',
+          'skills/bad-yaml/SKILL.md',
+        ]),
+      );
     }, 120_000);
   });
 });

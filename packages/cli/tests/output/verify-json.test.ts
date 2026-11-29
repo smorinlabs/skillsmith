@@ -23,6 +23,7 @@ const report: VerifyReport = {
     codex: '0.142.5',
     muse: '1.3.0',
     antigravity: '1.5.16',
+    borg1: '2.2.0',
   },
   summary: {
     verdict: 'fail',

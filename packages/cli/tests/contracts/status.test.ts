@@ -342,7 +342,15 @@ describe('EWP-CMD-STATUS-TS01', () => {
     expect(options.find((option) => option.long === '--tool')).toMatchObject({
       short: '-t',
       repeatable: true,
-      allowedValues: ['claude-code', 'codex', 'kilo-code', 'opencode', 'muse', 'antigravity'],
+      allowedValues: [
+        'claude-code',
+        'codex',
+        'kilo-code',
+        'opencode',
+        'muse',
+        'antigravity',
+        'borg1',
+      ],
     });
     expect(options.find((option) => option.long === '--scope')).toMatchObject({
       short: '-s',

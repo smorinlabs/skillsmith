@@ -132,7 +132,7 @@ describe('planning domain types', () => {
     > = true;
     const publicArtifactParity: Equal<
       OperationManifestSnapshot['skills'][number]['tools'][number],
-      'claude-code' | 'codex' | 'kilo-code' | 'opencode' | 'muse' | 'antigravity'
+      'claude-code' | 'codex' | 'kilo-code' | 'opencode' | 'muse' | 'antigravity' | 'borg1'
     > = true;
 
     expect(privateToolParity).toBeTrue();

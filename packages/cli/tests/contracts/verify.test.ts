@@ -49,6 +49,7 @@ const TOOL_VERSIONS: Record<VerifyTool, string> = {
   codex: '0.142.5',
   muse: '1.3.0',
   antigravity: '1.5.16',
+  borg1: '2.2.0',
 };
 
 const tool = (id: VerifyTool, overrides: Partial<ToolVerdict> = {}): ToolVerdict => ({
@@ -76,6 +77,7 @@ const report = (overrides: Partial<VerifyReport> = {}): VerifyReport => ({
     codex: '0.142.5',
     muse: '1.3.0',
     antigravity: '1.5.16',
+    borg1: '2.2.0',
   },
   summary: {
     verdict: 'pass',
@@ -102,6 +104,7 @@ const checkers = {
   codex: checker('codex'),
   muse: checker('muse'),
   antigravity: checker('antigravity'),
+  borg1: checker('borg1'),
 };
 
 const absentChecker =
@@ -348,12 +351,13 @@ describe('EWP-CMD-VERIFY-TS02', () => {
     expect(deep.ok).toBeTrue();
     if (!deep.ok) return;
     expect(deep.value.requested).toMatchObject({
-      tools: ['claude-code', 'codex', 'muse', 'antigravity'],
+      tools: ['claude-code', 'codex', 'muse', 'antigravity', 'borg1'],
       modes: ['static', 'deep'],
       explicitTools: false,
     });
     expect(deep.value.tools.map((entry) => entry.modes.map((entryMode) => entryMode.mode))).toEqual(
       [
+        ['static', 'deep'],
         ['static', 'deep'],
         ['static', 'deep'],
         ['static', 'deep'],
@@ -375,6 +379,7 @@ describe('EWP-CMD-VERIFY-TS02', () => {
         codex: absentChecker('codex'),
         muse: checker('muse'),
         antigravity: checker('antigravity'),
+        borg1: checker('borg1'),
       },
     );
     expect(autoAbsent.ok).toBeTrue();
@@ -388,6 +393,7 @@ describe('EWP-CMD-VERIFY-TS02', () => {
         codex: absentChecker('codex'),
         muse: checker('muse'),
         antigravity: checker('antigravity'),
+        borg1: checker('borg1'),
       },
     );
     expect(explicitAbsent.ok).toBeTrue();
@@ -401,6 +407,7 @@ describe('EWP-CMD-VERIFY-TS02', () => {
         codex: absentChecker('codex'),
         muse: absentChecker('muse'),
         antigravity: absentChecker('antigravity'),
+        borg1: absentChecker('borg1'),
       },
     );
     expect(noneRan.ok).toBeTrue();
@@ -414,6 +421,7 @@ describe('EWP-CMD-VERIFY-TS02', () => {
         codex: staticOnlyChecker('codex'),
         muse: staticOnlyChecker('muse'),
         antigravity: staticOnlyChecker('antigravity'),
+        borg1: staticOnlyChecker('borg1'),
       },
     );
     expect(deepGap.ok).toBeTrue();

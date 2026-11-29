@@ -470,6 +470,7 @@ describe('read and config outcomes', () => {
       'opencode',
       'muse',
       'antigravity',
+      'borg1',
     ]);
     expect(skills.report).toEqual({
       entries: [],
