@@ -841,6 +841,7 @@ describe('EWP-CMD-DOCTOR-TS01', () => {
     expect(missingTools(detected)).toEqual([]);
     expect(missingTools(all)).toEqual([
       'antigravity',
+      'borg1',
       'claude-code',
       'kilo-code',
       'muse',
@@ -878,6 +879,7 @@ describe('EWP-CMD-DOCTOR-TS01', () => {
       'opencode',
       'muse',
       'antigravity',
+      'borg1',
     ]);
     expect(toolRegistry.toolsFor('diagnostics')).toEqual(toolRegistry.ids);
     for (const tool of toolRegistry.ids) {

@@ -8,7 +8,7 @@ Use Skillsmith to inspect skills already on your machine, install shared skills 
 repositories, develop skills from local checkouts, and reproduce a collection from recorded
 installation declarations and revisions.
 
-Skillsmith detects Claude Code, Codex, Kilo Code, opencode, Muse, and Antigravity. Management and
+Skillsmith detects Claude Code, Codex, Kilo Code, opencode, Muse, Antigravity, and Borg1. Management and
 verification support depend on the target tool and installation scope; see
 [Supported tools](#supported-tools) and the [capability matrix](#capability-and-version-matrix).
 
@@ -127,6 +127,7 @@ projects. The installation saves declarations and resolved revisions by default.
 | `opencode`     | `opencode`    | PATH lookup → `--version` → classify install path |
 | `muse`         | `muse`        | PATH lookup → `--version` → classify install path |
 | `antigravity`  | `agy`         | PATH lookup → `--version` → classify install path |
+| `borg1`        | `borg1`       | PATH lookup → `--version` → classify install path |
 
 The install-method classifier recognizes `brew`, `npm-global`, `bun-global`, `native-installer`,
 and `app-bundle`, and falls back to `unknown`. Each tool owns a separate directory under
@@ -134,8 +135,8 @@ and `app-bundle`, and falls back to `unknown`. Each tool owns a separate directo
 detection pipeline without touching the others.
 
 Detection, inventory, `doctor`, and `check` support Claude Code, Codex, Kilo Code, opencode,
-Muse, and Antigravity. `verify` supports Claude Code, Codex, Muse, and Antigravity. Write and mutation commands support
-Claude Code and Codex, plus Muse and Antigravity in the user and custom scopes; Kilo Code and opencode are read-only/detection today.
+Muse, Antigravity, and Borg1. `verify` supports Claude Code, Codex, Muse, Antigravity, and Borg1. Write and mutation commands support
+Claude Code and Codex, plus Muse, Antigravity, and Borg1 in the user and custom scopes; Kilo Code and opencode are read-only/detection today.
 
 Missing a tool? Open an issue with a `skillsmith agents --format json` dump and the OS / install method you used.
 
@@ -162,25 +163,26 @@ Generated from the live tool registry for Skillsmith 1.0.0. A scope list means t
 | `opencode` | capability v1 | not applicable |
 | `muse` | capability v2 | 1.3.0 |
 | `antigravity` | capability v2 | 1.5.16 |
+| `borg1` | capability v2 | 2.2.0 |
 
-| Operation | `claude-code` | `codex` | `kilo-code` | `opencode` | `muse` | `antigravity` |
-|---|---|---|---|---|---|---|
-| `detect` | yes | yes | yes | yes | yes | yes |
-| `inventory-skills` | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed |
-| `inventory-commands` | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed |
-| `diagnostics` | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed |
-| `install` | user, project, custom | user, project, custom | — | — | user, custom | user, custom |
-| `uninstall` | user, project, custom | user, project, custom | — | — | user, custom | user, custom |
-| `dev` | user, project, custom | user, project, custom | — | — | user, custom | user, custom |
-| `promote` | user, project, custom | user, project, custom | — | — | user, custom | user, custom |
-| `undo` | user, project, custom | user, project, custom | — | — | user, custom | user, custom |
-| `verify-static` | artifact | artifact | — | — | artifact | artifact |
-| `verify-deep` | artifact | artifact | — | — | artifact | artifact |
-| `plan` | user, project, custom | user, project, custom | — | — | user, custom | user, custom |
-| `apply` | user, project, custom | user, project, custom | — | — | user, custom | user, custom |
-| `sync` | user, project, custom | user, project, custom | — | — | user, custom | user, custom |
-| `update` | user, project, custom | user, project, custom | — | — | user, custom | user, custom |
-| `adapt` | — | — | — | — | — | — |
+| Operation | `claude-code` | `codex` | `kilo-code` | `opencode` | `muse` | `antigravity` | `borg1` |
+|---|---|---|---|---|---|---|---|
+| `detect` | yes | yes | yes | yes | yes | yes | yes |
+| `inventory-skills` | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed |
+| `inventory-commands` | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed |
+| `diagnostics` | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed | user, project, system, managed |
+| `install` | user, project, custom | user, project, custom | — | — | user, custom | user, custom | user, custom |
+| `uninstall` | user, project, custom | user, project, custom | — | — | user, custom | user, custom | user, custom |
+| `dev` | user, project, custom | user, project, custom | — | — | user, custom | user, custom | user, custom |
+| `promote` | user, project, custom | user, project, custom | — | — | user, custom | user, custom | user, custom |
+| `undo` | user, project, custom | user, project, custom | — | — | user, custom | user, custom | user, custom |
+| `verify-static` | artifact | artifact | — | — | artifact | artifact | artifact |
+| `verify-deep` | artifact | artifact | — | — | artifact | artifact | artifact |
+| `plan` | user, project, custom | user, project, custom | — | — | user, custom | user, custom | user, custom |
+| `apply` | user, project, custom | user, project, custom | — | — | user, custom | user, custom | user, custom |
+| `sync` | user, project, custom | user, project, custom | — | — | user, custom | user, custom | user, custom |
+| `update` | user, project, custom | user, project, custom | — | — | user, custom | user, custom | user, custom |
+| `adapt` | — | — | — | — | — | — | — |
 <!-- skillsmith-capability-matrix:end -->
 
 ## Defaults, concepts, and files

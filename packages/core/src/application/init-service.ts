@@ -165,7 +165,7 @@ export const runInitApplication: ApplicationService<
   if (toolsOption.some((tool) => !writable.has(tool))) {
     return fail(
       capabilityFailure(
-        'init supports writable Claude Code, Codex, Muse, and Antigravity manifests only',
+        'init supports writable Claude Code, Codex, Muse, Antigravity, and Borg1 manifests only',
       ),
     );
   }

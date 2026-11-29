@@ -13,7 +13,7 @@ packages/
       acquire/       install/uninstall orchestration
       search/        read-only remote catalog requests, deadlines, and provider validation
       application/   public CommandOutcome and application-service boundary
-      agents/        per-tool adapters (claude-code, codex, kilo-code, opencode, muse, antigravity) + registry
+      agents/        per-tool adapters (claude-code, codex, kilo-code, opencode, muse, antigravity, borg1) + registry
       commands/      installed slash-command domain types
       config/        config discovery, parsing, precedence, and persistence
       context/       project-context resolution

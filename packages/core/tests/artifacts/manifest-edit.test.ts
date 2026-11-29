@@ -88,6 +88,7 @@ describe('closed lossless manifest edit algebra', () => {
       'opencode',
       'muse',
       'antigravity',
+      'borg1',
     ]);
     const source = 'version = 1\n[defaults]\ntools = ["codex"]\nscope = "project"\n';
     const result = editManifestBytes(encoder.encode(source), {
@@ -96,7 +97,7 @@ describe('closed lossless manifest edit algebra', () => {
     expect(result.ok, result.ok ? undefined : result.error.message).toBeTrue();
     if (result.ok) {
       expect(result.value.source).toContain(
-        'tools = ["claude-code", "codex", "kilo-code", "opencode", "muse", "antigravity"]',
+        'tools = ["claude-code", "codex", "kilo-code", "opencode", "muse", "antigravity", "borg1"]',
       );
     }
   });

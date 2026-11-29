@@ -1809,8 +1809,9 @@ describe('EWP-P1-TS10', () => {
       'opencode',
       'muse',
       'antigravity',
+      'borg1',
     ] as const;
-    const currentLifecycleTools = ['claude-code', 'codex', 'muse', 'antigravity'] as const;
+    const currentLifecycleTools = ['claude-code', 'codex', 'muse', 'antigravity', 'borg1'] as const;
     expect(toolRegistry.ids).toEqual([...currentConfigTools]);
     expect(toolRegistry.toolsFor('install')).toEqual([...currentLifecycleTools]);
     expect(SCOPES).toEqual(['system', 'user', 'project', 'managed']);

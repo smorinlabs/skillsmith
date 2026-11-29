@@ -1589,14 +1589,16 @@ describe('EWP-P3B-TS06 — registered adapter lifecycle authority', () => {
         'opencode',
         'muse',
         'antigravity',
+        'borg1',
       ]);
-      expect(FLIP_TOOLS).toEqual(['claude-code', 'codex', 'muse', 'antigravity']);
-      expect(VERIFY_TOOLS).toEqual(['claude-code', 'codex', 'muse', 'antigravity']);
+      expect(FLIP_TOOLS).toEqual(['claude-code', 'codex', 'muse', 'antigravity', 'borg1']);
+      expect(VERIFY_TOOLS).toEqual(['claude-code', 'codex', 'muse', 'antigravity', 'borg1']);
       expect(Object.keys(VERIFIED_AGAINST)).toEqual([
         'claude-code',
         'codex',
         'muse',
         'antigravity',
+        'borg1',
       ]);
 
       const fingerprints = [
@@ -1644,7 +1646,7 @@ describe('EWP-P3B-TS06 — registered adapter lifecycle authority', () => {
               verifiedAgainst: VERIFIED_AGAINST,
             }),
           ),
-          [1145, 'e55fdf562b9e1ef03926ae0e17c8c46a4a59ee35ab5a04c7ec5dd06408f1506e'],
+          [1167, 'b40a4a07af79d66cc5b534288dd23ea9305b18b46f33fd094c8a36e405dd5506'],
         ],
         [
           String((renderFlipJson as unknown as AnyFunction)(flipReportFor('codex', 'dev'))),

@@ -11,6 +11,7 @@ export const wellKnownBinDirs = (env: DetectionPorts): readonly string[] => {
     '/opt/homebrew/bin',
     '/usr/local/bin',
     join(home, '.local', 'bin'),
+    join(home, '.cargo', 'bin'),
     join(home, '.npm', 'bin'),
     join(home, '.bun', 'install', 'global', 'node_modules', '.bin'),
   ];

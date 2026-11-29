@@ -61,6 +61,7 @@ export interface UndoFleet {
     readonly userCodex: string;
     readonly userMuse: string;
     readonly userAntigravity: string;
+    readonly userBorg1: string;
     readonly projectClaude: string;
     readonly projectCodex: string;
   }>;
@@ -137,7 +138,7 @@ const sourceFor = async (fleet: UndoFleet, skill: string): Promise<string> => {
 };
 
 export const createUndoFleet = async (): Promise<UndoFleet> => {
-  const root = await mkdtemp(join(tmpdir(), 'skillsmith-p5-undo-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'skillsmith-p5-undo-')));
   const home = join(root, 'home');
   const data = join(root, 'data');
   const project = join(root, 'project');
@@ -224,6 +225,19 @@ export const createUndoFleet = async (): Promise<UndoFleet> => {
       { mode: 0o755 },
     ),
     writeFile(
+      join(bin, 'borg1'),
+      [
+        '#!/bin/sh',
+        'if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then echo "borg1 2.2.0"; exit 0; fi',
+        'if [ "$1" = "skills" ] && [ "$2" = "validate" ] && [ "$4" = "--json" ]; then echo "{\\"valid\\":true,\\"path\\":\\"$3/SKILL.md\\",\\"skill\\":{\\"name\\":\\"review\\",\\"description\\":\\"fixture\\",\\"path\\":\\"$3/SKILL.md\\"},\\"diagnostics\\":[]}"; exit 0; fi',
+        'if [ "$1" = "--home" ] && [ "$3" = "skills" ] && [ "$4" = "list" ] && [ "$5" = "--json" ]; then echo "{\\"trusted\\":false,\\"skills\\":[{\\"name\\":\\"review\\",\\"scope\\":\\"user\\",\\"path\\":\\"$2/.borg1/skills/review/SKILL.md\\"}],\\"diagnostics\\":[]}"; exit 0; fi',
+        'if [ "$1" = "--home" ] && [ "$3" = "--trust" ] && [ "$4" = "skills" ] && [ "$5" = "list" ] && [ "$6" = "--json" ]; then echo "{\\"trusted\\":true,\\"skills\\":[{\\"name\\":\\"review\\",\\"scope\\":\\"project\\",\\"path\\":\\"$PWD/.agents/skills/review/SKILL.md\\"}],\\"diagnostics\\":[]}"; exit 0; fi',
+        'exit 64',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    ),
+    writeFile(
       gitConfig,
       [
         '[protocol "file"]',
@@ -269,6 +283,7 @@ export const createUndoFleet = async (): Promise<UndoFleet> => {
       userCodex: join(home, '.agents', 'skills', 'review'),
       userMuse: join(config, 'muse', 'skills', 'review'),
       userAntigravity: join(home, '.gemini', 'config', 'skills', 'review'),
+      userBorg1: join(home, '.borg1', 'skills', 'review'),
       projectClaude: join(projectRoot, '.claude', 'skills', 'review'),
       projectCodex: join(projectRoot, '.agents', 'skills', 'review'),
     }),

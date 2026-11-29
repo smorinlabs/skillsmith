@@ -18,8 +18,8 @@ const EXPECTED_FIXTURES = Object.freeze({
     sha256: 'sha256:a5f2f0dd2397fc8126ca586ddd72ea17330eb50cc6845ba1e4a6da82fe017a55',
   }),
   'list-v3.golden.json': Object.freeze({
-    bytes: 21_915,
-    sha256: 'sha256:ec101d53b3eeabe8f188b5861895e6d6216a5aa603fdd23fa4b23f90437a41a8',
+    bytes: 21_930,
+    sha256: 'sha256:fdc0aae5d22e1230c9a0b3c4a076a01171c4a6d419285de558701c95e7a556e4',
   }),
 });
 

@@ -402,8 +402,24 @@ describe('EWP-OPT-TS02', () => {
       parsedDefault: true,
     });
     expect(option('skillsmith list', '--tool')).toMatchObject({
-      knownValues: ['claude-code', 'codex', 'kilo-code', 'opencode', 'muse', 'antigravity'],
-      allowedValues: ['claude-code', 'codex', 'kilo-code', 'opencode', 'muse', 'antigravity'],
+      knownValues: [
+        'claude-code',
+        'codex',
+        'kilo-code',
+        'opencode',
+        'muse',
+        'antigravity',
+        'borg1',
+      ],
+      allowedValues: [
+        'claude-code',
+        'codex',
+        'kilo-code',
+        'opencode',
+        'muse',
+        'antigravity',
+        'borg1',
+      ],
       repeatable: true,
     });
     expect(option('skillsmith commands', '--scope')).toMatchObject({
@@ -412,8 +428,24 @@ describe('EWP-OPT-TS02', () => {
       repeatable: false,
     });
     expect(option('skillsmith status', '--tool')).toMatchObject({
-      knownValues: ['claude-code', 'codex', 'kilo-code', 'opencode', 'muse', 'antigravity'],
-      allowedValues: ['claude-code', 'codex', 'kilo-code', 'opencode', 'muse', 'antigravity'],
+      knownValues: [
+        'claude-code',
+        'codex',
+        'kilo-code',
+        'opencode',
+        'muse',
+        'antigravity',
+        'borg1',
+      ],
+      allowedValues: [
+        'claude-code',
+        'codex',
+        'kilo-code',
+        'opencode',
+        'muse',
+        'antigravity',
+        'borg1',
+      ],
       repeatable: true,
     });
     expect(option('skillsmith status', '--scope')).toMatchObject({

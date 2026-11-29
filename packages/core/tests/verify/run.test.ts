@@ -134,13 +134,14 @@ describe('runVerify', () => {
         codex: absentChecker('codex'),
         muse: okChecker('muse', 'pass'),
         antigravity: okChecker('antigravity', 'pass'),
+        borg1: okChecker('borg1', 'pass'),
       },
     );
     expect(r.ok).toBe(true);
     if (r.ok) expect(r.value.summary.verdict).toBe(explicit ? 'inconclusive' : 'pass');
   });
 
-  test('dummytest with four passing fake checkers, default opts', async () => {
+  test('dummytest with five passing fake checkers, default opts', async () => {
     const env = await defaultScanEnv();
     const r = await runVerify(
       env,
@@ -150,6 +151,7 @@ describe('runVerify', () => {
         codex: okChecker('codex', 'pass'),
         muse: okChecker('muse', 'pass'),
         antigravity: okChecker('antigravity', 'pass'),
+        borg1: okChecker('borg1', 'pass'),
       },
     );
     expect(r.ok).toBe(true);
@@ -157,7 +159,7 @@ describe('runVerify', () => {
     expect(r.value.schemaVersion).toBe(1);
     expect(r.value.target.kind).toBe('plugin');
     expect(r.value.requested).toEqual({
-      tools: ['claude-code', 'codex', 'muse', 'antigravity'],
+      tools: ['claude-code', 'codex', 'muse', 'antigravity', 'borg1'],
       modes: ['static'],
       strict: false,
       explicitTools: false,
@@ -167,9 +169,10 @@ describe('runVerify', () => {
       codex: '0.142.5',
       muse: '1.3.0',
       antigravity: '1.5.16',
+      borg1: '2.2.0',
     });
     expect(r.value.summary.verdict).toBe('pass');
-    expect(r.value.tools.length).toBe(4);
+    expect(r.value.tools.length).toBe(5);
   });
 
   test('deep mode requests both static and deep for every tool', async () => {
@@ -182,6 +185,7 @@ describe('runVerify', () => {
         codex: okChecker('codex', 'pass'),
         muse: okChecker('muse', 'pass'),
         antigravity: okChecker('antigravity', 'pass'),
+        borg1: okChecker('borg1', 'pass'),
       },
     );
     expect(r.ok).toBe(true);
@@ -202,6 +206,7 @@ describe('runVerify', () => {
         codex: okChecker('codex', 'pass'),
         muse: okChecker('muse', 'pass'),
         antigravity: okChecker('antigravity', 'pass'),
+        borg1: okChecker('borg1', 'pass'),
       },
     );
     expect(r.ok).toBe(true);
@@ -220,13 +225,14 @@ describe('runVerify', () => {
         codex: absentChecker('codex'),
         muse: okChecker('muse', 'pass'),
         antigravity: okChecker('antigravity', 'pass'),
+        borg1: okChecker('borg1', 'pass'),
       },
     );
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.value.summary).toEqual({
       verdict: 'fail',
-      verified: ['muse', 'antigravity'],
+      verified: ['muse', 'antigravity', 'borg1'],
       failed: ['claude-code'],
       skipped: ['codex'],
       counts: { error: 0, warning: 0, info: 0 },
@@ -267,6 +273,7 @@ describe('runVerify', () => {
         codex: spyChecker('codex'),
         muse: spyChecker('muse'),
         antigravity: spyChecker('antigravity'),
+        borg1: spyChecker('borg1'),
       },
     );
     expect(r.ok).toBe(true);
@@ -290,6 +297,7 @@ describe('runVerify', () => {
         codex: okChecker('codex', 'pass'),
         muse: okChecker('muse', 'pass'),
         antigravity: okChecker('antigravity', 'pass'),
+        borg1: okChecker('borg1', 'pass'),
       },
     );
     expect(r.ok).toBe(false);
@@ -302,25 +310,35 @@ describe('verifyPlugin', () => {
   test('with no tool on PATH, all are not-installed and summary is inconclusive', async () => {
     const base = await defaultScanEnv();
     // `path: []` alone isn't enough — wellKnownBinDirs always probes fixed OS/home
-    // locations too, so also hide the four tool binaries there regardless of what's
+    // locations too, so also hide the five tool binaries there regardless of what's
     // actually installed on the machine running this test.
     const env = {
       ...base,
       executableSearchPath: [] as string[],
       fileExists: async (p: string) =>
-        p.endsWith('/claude') || p.endsWith('/codex') || p.endsWith('/muse') || p.endsWith('/agy')
+        p.endsWith('/claude') ||
+        p.endsWith('/codex') ||
+        p.endsWith('/muse') ||
+        p.endsWith('/agy') ||
+        p.endsWith('/borg1')
           ? false
           : base.fileExists(p),
     };
     const r = await verifyPlugin(env, { path: join(FIXTURES, 'dummytest') });
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.value.tools).toHaveLength(4);
+    expect(r.value.tools).toHaveLength(5);
     for (const t of r.value.tools) {
       expect(t.available).toBe(false);
       expect(t.skipReason).toBe('not-installed');
     }
     expect(r.value.summary.verdict).toBe('inconclusive');
-    expect(r.value.summary.skipped).toEqual(['claude-code', 'codex', 'muse', 'antigravity']);
+    expect(r.value.summary.skipped).toEqual([
+      'claude-code',
+      'codex',
+      'muse',
+      'antigravity',
+      'borg1',
+    ]);
   });
 });

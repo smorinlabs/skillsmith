@@ -10,7 +10,8 @@ export type PlanToolV1 =
   | 'kilo-code'
   | 'opencode'
   | 'muse'
-  | 'antigravity';
+  | 'antigravity'
+  | 'borg1';
 export type PlanScopeV1 = 'user' | 'project';
 export type PlanSelectionSourceV1 = 'explicit-targets' | 'explicit-all' | 'bounded-default';
 
