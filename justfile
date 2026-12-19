@@ -137,7 +137,7 @@ verify-commits:
     #!/usr/bin/env bash
     set -euo pipefail
     base_ref=""
-    for candidate in origin/main upstream/main "@{upstream}"; do
+    for candidate in origin/main upstream/main; do
         if git rev-parse --verify --quiet "${candidate}^{commit}" >/dev/null 2>&1; then
             base_ref="$candidate"
             break
