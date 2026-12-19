@@ -123,7 +123,7 @@ native-receipt:
     fi
     ./dist/skillsmith agents --capabilities --format json >/dev/null
 
-# Run agent-environments discovery and P4A fixture independence tests (matches ci.yml agent-environments)
+# Run agent-environments discovery (absent mode) and P4A fixture independence tests (CI also runs present mode via install-ci-agent-tools.ts)
 agent-environments:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -132,20 +132,27 @@ agent-environments:
     TMPDIR="$real_tmp" bun test ./packages/cli/tests/commands/agent-environments.test.ts --timeout=60000 --max-concurrency=1 --no-orphans --retry=0
     TMPDIR="$real_tmp" bun test ./tests/ergonomics/phase/EWP-P4A-TS01.test.ts --timeout=60000 --max-concurrency=1 --no-orphans --retry=0
 
-# Lint commits ahead of origin/main against Conventional Commits (skipped if 0 commits ahead)
+# Lint commits ahead of origin/main against Conventional Commits (skipped if 0 commits ahead; fails if base ref missing)
 verify-commits:
     #!/usr/bin/env bash
     set -euo pipefail
-    if ! git rev-parse --verify --quiet origin/main^{commit} >/dev/null; then
-        echo "[verify-commits] SKIP: origin/main ref not found"
-        exit 0
+    base_ref=""
+    for candidate in origin/main upstream/main "@{upstream}"; do
+        if git rev-parse --verify --quiet "${candidate}^{commit}" >/dev/null 2>&1; then
+            base_ref="$candidate"
+            break
+        fi
+    done
+    if [ -z "$base_ref" ]; then
+        echo "[verify-commits] ERROR: missing base ref 'origin/main' (run: git fetch origin main)" >&2
+        exit 1
     fi
-    ahead="$(git rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
+    ahead="$(git rev-list --count "${base_ref}..HEAD" 2>/dev/null || echo 0)"
     if [ "$ahead" -eq 0 ]; then
-        echo "[verify-commits] SKIP: 0 commits ahead of origin/main"
+        echo "[verify-commits] SKIP: 0 commits ahead of ${base_ref}"
         exit 0
     fi
-    bunx commitlint --from origin/main --to HEAD
+    bunx commitlint --from "$base_ref" --to HEAD
 
 # Run local CI parity checks for the current OS (override via LOCAL_CI_OS_OVERRIDE=Linux|Darwin; pass --dry-run to preview)
 [group('workflow')]
