@@ -108,3 +108,101 @@ install-hooks:
 # Verify installed git hooks, the lefthook binary, and lefthook.yml.
 verify-hooks:
     ./scripts/verify-hooks.sh
+
+# Host-native binary build and CLI capability smoke check (matches ci.yml native-receipt)
+native-receipt:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    command -v bun >/dev/null || { echo "missing required tool: bun (https://bun.sh)" >&2; exit 1; }
+    bun run build
+    expected_ver="$(bun -p "import('./package.json').then(p => p.default.version)")"
+    actual_ver="$(./dist/skillsmith version)"
+    if [ "$actual_ver" != "$expected_ver" ]; then
+        echo "native-receipt version mismatch: expected '$expected_ver', got '$actual_ver'" >&2
+        exit 1
+    fi
+    ./dist/skillsmith agents --capabilities --format json >/dev/null
+
+# Run agent-environments discovery and P4A fixture independence tests (matches ci.yml agent-environments)
+agent-environments:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    command -v bun >/dev/null || { echo "missing required tool: bun (https://bun.sh)" >&2; exit 1; }
+    real_tmp="$(bun -e 'import {realpathSync} from "node:fs"; import {tmpdir} from "node:os"; console.log(realpathSync(tmpdir()))')"
+    TMPDIR="$real_tmp" bun test ./packages/cli/tests/commands/agent-environments.test.ts --timeout=60000 --max-concurrency=1 --no-orphans --retry=0
+    TMPDIR="$real_tmp" bun test ./tests/ergonomics/phase/EWP-P4A-TS01.test.ts --timeout=60000 --max-concurrency=1 --no-orphans --retry=0
+
+# Lint commits ahead of origin/main against Conventional Commits (skipped if 0 commits ahead)
+verify-commits:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! git rev-parse --verify --quiet origin/main^{commit} >/dev/null; then
+        echo "[verify-commits] SKIP: origin/main ref not found"
+        exit 0
+    fi
+    ahead="$(git rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
+    if [ "$ahead" -eq 0 ]; then
+        echo "[verify-commits] SKIP: 0 commits ahead of origin/main"
+        exit 0
+    fi
+    bunx commitlint --from origin/main --to HEAD
+
+# Run local CI parity checks for the current OS (override via LOCAL_CI_OS_OVERRIDE=Linux|Darwin; pass --dry-run to preview)
+[group('workflow')]
+[positional-arguments]
+ci-local *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dry_run=0
+    for arg in "$@"; do
+        case "$arg" in
+            --dry-run) dry_run=1 ;;
+            *) echo "Unknown option for ci-local: $arg (supported: --dry-run)" >&2; exit 2 ;;
+        esac
+    done
+    raw_os="${LOCAL_CI_OS_OVERRIDE:-$(uname -s)}"
+    case "$raw_os" in
+        Darwin|darwin|macOS|macos) target_os="macos" ;;
+        Linux|linux)               target_os="linux" ;;
+        *) echo "Unsupported OS for ci-local: ${raw_os}" >&2; exit 1 ;;
+    esac
+    echo "[ci-local] target_os=${target_os} (portable CI parity; read-only just check + commitlint + native-receipt + agent-environments)"
+    if [ "$dry_run" -eq 1 ]; then
+        echo "[ci-local] Dry run — planned steps:"
+        echo "  - just check"
+        echo "  - just verify-commits"
+        echo "  - just native-receipt"
+        echo "  - just agent-environments"
+        exit 0
+    fi
+    missing=0
+    if ! command -v bun >/dev/null 2>&1; then
+        echo "[ci-local] ERROR: missing required tool 'bun' (https://bun.sh)" >&2
+        missing=1
+    fi
+    if [ ! -d node_modules ]; then
+        echo "[ci-local] ERROR: missing node_modules (run: bun install --frozen-lockfile --ignore-scripts)" >&2
+        missing=1
+    fi
+    if ! command -v actionlint >/dev/null 2>&1; then
+        echo "[ci-local] ERROR: missing required tool 'actionlint' (run: just install-actionlint)" >&2
+        missing=1
+    fi
+    if ! command -v gitleaks >/dev/null 2>&1; then
+        echo "[ci-local] ERROR: missing required tool 'gitleaks' 8.30.1 (run: just install-gitleaks)" >&2
+        missing=1
+    fi
+    if ! command -v trufflehog >/dev/null 2>&1; then
+        echo "[ci-local] ERROR: missing required tool 'trufflehog' 3.97.5 (run: just install-trufflehog)" >&2
+        missing=1
+    fi
+    if [ "$target_os" = "linux" ] && ! command -v strace >/dev/null 2>&1; then
+        echo "[ci-local] NOTE: 'strace' not found; lane-2 strace tests in test-terminal will skip unless strace is installed"
+    fi
+    if [ "$missing" -ne 0 ]; then
+        exit 1
+    fi
+    just check
+    just verify-commits
+    just native-receipt
+    just agent-environments
