@@ -41,7 +41,9 @@ import {
 import { createTestNodeArtifactCoordinatorPorts } from '../../../packages/core/src/artifacts/node-coordinator.ts';
 
 const ROOT = join(import.meta.dir, '../../..');
-const WORKER_CONCURRENCY = Math.max(4, Math.min(8, availableParallelism()));
+// Each independent row waits on filesystem operations and, for signal cases, a child.
+// Allow a second row per CPU to make progress during those waits, still capped at eight.
+const WORKER_CONCURRENCY = Math.max(4, Math.min(8, 2 * availableParallelism()));
 const FIXTURES = join(import.meta.dir, '../fixtures/p2-ts04');
 const ARTIFACTS_MODULE = '../../../packages/core/src/artifacts/index.ts';
 const encoder = new TextEncoder();

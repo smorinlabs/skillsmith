@@ -15,7 +15,7 @@ npm, Homebrew, and Apple signing start at the first signed release.
   `SHA256SUMS`. `release.yml` uses Bun 1.4.2 and GoReleaser v2.18.2, the versions per-PR CI tests.
   Unsigned macOS builds require Bun 1.4.1 or newer.
 - Local `just check` runs the ordinary checks and every tracked Bun test file exactly once, serially,
-  in a fresh Bun process. [Product CI](ci.md) distributes the tests across nine shards and validates
+  in a fresh Bun process. [Product CI](ci.md) distributes the tests across twelve shards and validates
   their combined evidence before `CI result` can succeed.
 - `just release-check <lane>` validates a transferred candidate in one common lane, four native lanes,
   and a credential-free aggregate.
