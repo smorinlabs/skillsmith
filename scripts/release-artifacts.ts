@@ -544,6 +544,44 @@ const runChecked = (
   return { stdout: child.stdout, stderr: child.stderr };
 };
 
+const runCheckedAsync = async (
+  command: readonly string[],
+  input: Readonly<{
+    cwd: string;
+    env: Readonly<Record<string, string>>;
+    canaries: readonly string[];
+  }>,
+): Promise<Readonly<{ stdout: Uint8Array; stderr: Uint8Array }>> => {
+  const child = Bun.spawn(command, {
+    cwd: input.cwd,
+    env: input.env,
+    stdin: 'ignore',
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  const [exitCode, stdoutBuffer, stderrBuffer] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).arrayBuffer(),
+    new Response(child.stderr).arrayBuffer(),
+  ]);
+  const stdout = new Uint8Array(stdoutBuffer);
+  const stderr = new Uint8Array(stderrBuffer);
+  assertNoReleaseLeaks({
+    canaries: input.canaries,
+    outputs: { stdout, stderr },
+  });
+  if (exitCode !== 0) {
+    const detail =
+      Buffer.from(stderr).toString('utf8').trim() || Buffer.from(stdout).toString('utf8').trim();
+    throw new Error(
+      `release subprocess failed (${exitCode}): ${basename(command[0] ?? 'unknown')}${
+        detail ? `: ${detail.slice(0, 1000)}` : ''
+      }`,
+    );
+  }
+  return { stdout, stderr };
+};
+
 const permissionMode = (permissions: string): string => {
   if (!/^-[rwx-]{9}$/u.test(permissions)) {
     throw new Error('tar entry is not a regular file with ordinary POSIX permissions');
@@ -555,13 +593,15 @@ const permissionMode = (permissions: string): string => {
   return `0${values.join('')}`;
 };
 
-const inspectTarball = (
+const inspectTarball = async (
   path: string,
   allowedPaths: readonly string[],
   cwd: string,
   env: Readonly<Record<string, string>>,
-): ArchiveEntry[] => {
-  const lines = Buffer.from(runChecked(['tar', '-tvzf', path], { cwd, env, canaries: [] }).stdout)
+): Promise<ArchiveEntry[]> => {
+  const lines = Buffer.from(
+    (await runCheckedAsync(['tar', '-tvzf', path], { cwd, env, canaries: [] })).stdout,
+  )
     .toString('utf8')
     .split(/\r?\n/u)
     .filter(Boolean);
@@ -597,13 +637,14 @@ const inspectTarball = (
   return entries;
 };
 
-const extractTarEntry = (
+const extractTarEntry = async (
   archivePath: string,
   entryPath: string,
   cwd: string,
   env: Readonly<Record<string, string>>,
-): Uint8Array =>
-  runChecked(['tar', '-xOzf', archivePath, entryPath], { cwd, env, canaries: [] }).stdout;
+): Promise<Uint8Array> =>
+  (await runCheckedAsync(['tar', '-xOzf', archivePath, entryPath], { cwd, env, canaries: [] }))
+    .stdout;
 
 const fileDigest = async (path: string): Promise<Readonly<{ sha256: string; bytes: number }>> => {
   const bytes = await readFile(path);
@@ -632,13 +673,13 @@ const ensureExecutableHeader = async (path: string, target: ReleaseTarget): Prom
   }
 };
 
-const sourceCompletions = (
+const sourceCompletions = async (
   repositoryRoot: string,
   env: Readonly<Record<string, string>>,
-): Readonly<Record<'bash' | 'zsh' | 'fish', Uint8Array>> => {
-  const output = Object.fromEntries(
-    (['bash', 'zsh', 'fish'] as const).map((shell) => {
-      const result = runChecked(
+): Promise<Readonly<Record<'bash' | 'zsh' | 'fish', Uint8Array>>> => {
+  const entries = await Promise.all(
+    (['bash', 'zsh', 'fish'] as const).map(async (shell) => {
+      const result = await runCheckedAsync(
         [
           process.execPath,
           join(repositoryRoot, 'packages', 'cli', 'src', 'index.ts'),
@@ -647,9 +688,10 @@ const sourceCompletions = (
         ],
         { cwd: repositoryRoot, env, canaries: [] },
       );
-      return [shell, result.stdout];
+      return [shell, result.stdout] as const;
     }),
-  ) as Record<'bash' | 'zsh' | 'fish', Uint8Array>;
+  );
+  const output = Object.fromEntries(entries) as Record<'bash' | 'zsh' | 'fish', Uint8Array>;
   assertCompletionIdentity(output);
   return output;
 };
@@ -687,14 +729,14 @@ const writeJson = async (path: string, value: unknown): Promise<void> => {
   await chmod(path, 0o644);
 };
 
-const packDirectory = (
+const packDirectory = async (
   directory: string,
   outputRoot: string,
   env: Readonly<Record<string, string>>,
-): string => {
+): Promise<string> => {
   const npm = Bun.which('npm', { PATH: env.PATH });
   if (npm === null) throw new Error('npm is absent from the controlled tool path');
-  const result = runChecked(
+  const result = await runCheckedAsync(
     [npm, 'pack', '--ignore-scripts', '--json', '--pack-destination', outputRoot],
     { cwd: directory, env, canaries: [] },
   );
@@ -766,28 +808,35 @@ export const stageTrackedNpmPackages = async (
     await writeFile(path, input.completions[shell], { mode: 0o644 });
     await chmod(path, 0o644);
   }
-  const launcher = packDirectory(launcherRoot, npmRoot, input.env);
-  const payloads = {} as Record<ReleaseTargetId, string>;
-  for (const target of RELEASE_TARGETS) {
-    const root = join(stageRoot, target.id);
-    await mkdir(join(root, 'bin'), { recursive: true });
-    const name = `@smorinlabs/skillsmith-${target.id}`;
-    const manifest = await readTrackedManifest(
-      join(input.repositoryRoot, 'packaging', 'npm', 'platform', target.id, 'package.json'),
-      name,
-    );
-    await writeJson(join(root, 'package.json'), { ...manifest, version: input.version });
-    await copyFile(
-      join(input.repositoryRoot, 'packaging', 'npm', 'README.md'),
-      join(root, 'README.md'),
-    );
-    await copyFile(join(input.repositoryRoot, 'LICENSE'), join(root, 'LICENSE'));
-    await chmod(join(root, 'README.md'), 0o644);
-    await chmod(join(root, 'LICENSE'), 0o644);
-    await link(input.binaries[target.id], join(root, 'bin', 'skillsmith'));
-    await chmod(join(root, 'bin', 'skillsmith'), 0o755);
-    payloads[target.id] = packDirectory(root, npmRoot, input.env);
-  }
+  const payloadEntries = await Promise.all(
+    RELEASE_TARGETS.map(async (target) => {
+      const root = join(stageRoot, target.id);
+      await mkdir(join(root, 'bin'), { recursive: true });
+      const name = `@smorinlabs/skillsmith-${target.id}`;
+      const manifest = await readTrackedManifest(
+        join(input.repositoryRoot, 'packaging', 'npm', 'platform', target.id, 'package.json'),
+        name,
+      );
+      await writeJson(join(root, 'package.json'), { ...manifest, version: input.version });
+      await copyFile(
+        join(input.repositoryRoot, 'packaging', 'npm', 'README.md'),
+        join(root, 'README.md'),
+      );
+      await copyFile(join(input.repositoryRoot, 'LICENSE'), join(root, 'LICENSE'));
+      await chmod(join(root, 'README.md'), 0o644);
+      await chmod(join(root, 'LICENSE'), 0o644);
+      await link(input.binaries[target.id], join(root, 'bin', 'skillsmith'));
+      await chmod(join(root, 'bin', 'skillsmith'), 0o755);
+      return [target.id, root] as const;
+    }),
+  );
+  const [launcher, ...packedPayloads] = await Promise.all([
+    packDirectory(launcherRoot, npmRoot, input.env),
+    ...payloadEntries.map(
+      async ([id, root]) => [id, await packDirectory(root, npmRoot, input.env)] as const,
+    ),
+  ]);
+  const payloads = Object.fromEntries(packedPayloads) as Record<ReleaseTargetId, string>;
   return { launcher, ...payloads };
 };
 
@@ -923,7 +972,7 @@ export const buildReleaseCandidate = async (
   }
 
   try {
-    const completions = sourceCompletions(repositoryRoot, env);
+    const completions = await sourceCompletions(repositoryRoot, env);
     await writeCompletionInputs(repositoryRoot, completions);
     const sourceConfig = await readFile(join(repositoryRoot, '.goreleaser.yaml'), 'utf8');
     if (!/^dist: dist\/release$/mu.test(sourceConfig)) {
@@ -963,20 +1012,22 @@ export const buildReleaseCandidate = async (
       throw new Error('GoReleaser metadata does not match candidate identity');
     }
     const names = releaseArtifactNames(version);
-    for (const target of RELEASE_TARGETS) {
-      if (basename(inventory.archives[target.id]) !== names.archives[target.id]) {
-        throw new Error(`archive name drifted for ${target.id}`);
-      }
-      await ensureExecutableHeader(inventory.binaries[target.id], target);
-      validateArchiveEntries(
-        inspectTarball(
-          inventory.archives[target.id],
-          Object.keys(ARCHIVE_LAYOUT),
-          repositoryRoot,
-          env,
-        ),
-      );
-    }
+    await Promise.all(
+      RELEASE_TARGETS.map(async (target) => {
+        if (basename(inventory.archives[target.id]) !== names.archives[target.id]) {
+          throw new Error(`archive name drifted for ${target.id}`);
+        }
+        await ensureExecutableHeader(inventory.binaries[target.id], target);
+        validateArchiveEntries(
+          await inspectTarball(
+            inventory.archives[target.id],
+            Object.keys(ARCHIVE_LAYOUT),
+            repositoryRoot,
+            env,
+          ),
+        );
+      }),
+    );
     const npmPackages = await stageTrackedNpmPackages({
       repositoryRoot,
       workRoot,
@@ -986,50 +1037,41 @@ export const buildReleaseCandidate = async (
       completions,
       env,
     });
-    const targets: BuiltReleaseTarget[] = [];
-    for (const target of RELEASE_TARGETS) {
-      const binary = await fileDigest(inventory.binaries[target.id]);
-      const archive = await fileDigest(inventory.archives[target.id]);
-      assertNativeBinarySize(binary.bytes);
-      validateNpmPackageEntries(
-        'payload',
-        inspectTarball(
-          npmPackages[target.id],
-          Object.keys(NPM_PACKAGE_LAYOUTS.payload),
-          repositoryRoot,
-          env,
-        ),
-      );
-      const npmBinary = extractTarEntry(
-        npmPackages[target.id],
-        'package/bin/skillsmith',
-        repositoryRoot,
-        env,
-      );
-      const archiveBinary = extractTarEntry(
-        inventory.archives[target.id],
-        'skillsmith',
-        repositoryRoot,
-        env,
-      );
-      assertSingleLineage({
-        raw: binary.sha256,
-        archive: sha256Hex(archiveBinary),
-        npm: sha256Hex(npmBinary),
-      });
-      targets.push({
-        id: target.id,
-        binaryPath: inventory.binaries[target.id],
-        archivePath: inventory.archives[target.id],
-        npmPath: npmPackages[target.id],
-        binarySha256: binary.sha256,
-        archiveSha256: archive.sha256,
-        npmBinarySha256: sha256Hex(npmBinary),
-      });
-    }
+    const targets: BuiltReleaseTarget[] = await Promise.all(
+      RELEASE_TARGETS.map(async (target) => {
+        const [binary, archive, npmEntries, npmBinary, archiveBinary] = await Promise.all([
+          fileDigest(inventory.binaries[target.id]),
+          fileDigest(inventory.archives[target.id]),
+          inspectTarball(
+            npmPackages[target.id],
+            Object.keys(NPM_PACKAGE_LAYOUTS.payload),
+            repositoryRoot,
+            env,
+          ),
+          extractTarEntry(npmPackages[target.id], 'package/bin/skillsmith', repositoryRoot, env),
+          extractTarEntry(inventory.archives[target.id], 'skillsmith', repositoryRoot, env),
+        ]);
+        assertNativeBinarySize(binary.bytes);
+        validateNpmPackageEntries('payload', npmEntries);
+        assertSingleLineage({
+          raw: binary.sha256,
+          archive: sha256Hex(archiveBinary),
+          npm: sha256Hex(npmBinary),
+        });
+        return {
+          id: target.id,
+          binaryPath: inventory.binaries[target.id],
+          archivePath: inventory.archives[target.id],
+          npmPath: npmPackages[target.id],
+          binarySha256: binary.sha256,
+          archiveSha256: archive.sha256,
+          npmBinarySha256: sha256Hex(npmBinary),
+        };
+      }),
+    );
     validateNpmPackageEntries(
       'launcher',
-      inspectTarball(
+      await inspectTarball(
         npmPackages.launcher,
         Object.keys(NPM_PACKAGE_LAYOUTS.launcher),
         repositoryRoot,
@@ -1105,7 +1147,12 @@ export const installDirectArchive = async (
   });
   try {
     validateArchiveEntries(
-      inspectTarball(resolve(input.archivePath), Object.keys(ARCHIVE_LAYOUT), extractRoot, env),
+      await inspectTarball(
+        resolve(input.archivePath),
+        Object.keys(ARCHIVE_LAYOUT),
+        extractRoot,
+        env,
+      ),
     );
     runChecked(['tar', '-xpzf', resolve(input.archivePath), '-C', extractRoot], {
       cwd: extractRoot,

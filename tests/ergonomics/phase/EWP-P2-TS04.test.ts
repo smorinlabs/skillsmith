@@ -15,7 +15,7 @@ import {
   utimes,
   writeFile,
 } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type {
   ArtifactCoordinatorPorts,
@@ -41,6 +41,7 @@ import {
 import { createTestNodeArtifactCoordinatorPorts } from '../../../packages/core/src/artifacts/node-coordinator.ts';
 
 const ROOT = join(import.meta.dir, '../../..');
+const WORKER_CONCURRENCY = Math.max(4, Math.min(8, availableParallelism()));
 const FIXTURES = join(import.meta.dir, '../fixtures/p2-ts04');
 const ARTIFACTS_MODULE = '../../../packages/core/src/artifacts/index.ts';
 const encoder = new TextEncoder();
@@ -1759,6 +1760,144 @@ const traceRecoveryPath = async (
   return traced;
 };
 
+const HALT_SEED_SENTINEL = Object.freeze({ code: 'P2_TS04_SEED_HALT' });
+
+/**
+ * Seed a deterministic pre-recovery crash state in-process by halting all further coordinator
+ * mutations at the exact target barrier and preserving the lock/marker residue that a real
+ * SIGKILL leaves on disk. Exact equivalence against a real SIGKILL crash worker is verified for
+ * every seed by `crashResidueSnapshot` in the transcript discovery test.
+ */
+const seedRecoveryStateInProcess = async (
+  root: string,
+  paths: Awaited<ReturnType<typeof prepareCrashPair>>,
+  seed: Readonly<Record<string, unknown>>,
+): Promise<string> => {
+  const coordinationRoot = join(root, '.p2-ts04-coordination');
+  const base = await createTestNodeArtifactCoordinatorPorts(coordinationRoot);
+  let halted = false;
+  let capturedOperationId: string | null = null;
+  let preservedLocks: string[] = [];
+  let preservedMarkers: { name: string; bytes: Uint8Array; mode: number }[] = [];
+
+  const guardMutation = <Args extends readonly unknown[], R>(
+    fn: (...args: Args) => Promise<R>,
+  ): ((...args: Args) => Promise<R>) => {
+    return async (...args: Args): Promise<R> => {
+      if (halted) throw HALT_SEED_SENTINEL;
+      return fn(...args);
+    };
+  };
+
+  const ports: ArtifactCoordinatorPorts = Object.freeze({
+    ...base,
+    createDirectoryExclusive: guardMutation(base.createDirectoryExclusive),
+    createOwnedTransactionDirectory: guardMutation(base.createOwnedTransactionDirectory),
+    writeBytesExclusive: guardMutation(base.writeBytesExclusive),
+    setFileMode: guardMutation(base.setFileMode),
+    moveIntoOwnedTransaction: guardMutation(base.moveIntoOwnedTransaction),
+    linkFileNoReplace: guardMutation(base.linkFileNoReplace),
+    removeFile: guardMutation(base.removeFile),
+    removeEmptyDirectory: guardMutation(base.removeEmptyDirectory),
+    fsyncFile: guardMutation(base.fsyncFile),
+    fsyncDirectory: guardMutation(base.fsyncDirectory),
+    recovery: Object.freeze({
+      discover: base.recovery.discover,
+      create: guardMutation(base.recovery.create),
+      replace: guardMutation(base.recovery.replace),
+      remove: guardMutation(base.recovery.remove),
+    }),
+    afterBarrier: async (barrier: ArtifactPairBarrier) => {
+      if (halted) throw HALT_SEED_SENTINEL;
+      if (partialMatch(barrier as unknown as Readonly<Record<string, unknown>>, seed)) {
+        halted = true;
+        capturedOperationId = barrier.operationId;
+        const lockCandidates = [
+          join(coordinationRoot, 'global.lock'),
+          `${paths.manifestPath}.lock`,
+          `${paths.lockPath}.lock`,
+        ];
+        preservedLocks = [];
+        for (const candidate of lockCandidates) {
+          try {
+            if ((await lstat(candidate)).isDirectory()) preservedLocks.push(candidate);
+          } catch {
+            // Not held at this barrier.
+          }
+        }
+        preservedMarkers = [];
+        const markersDir = join(coordinationRoot, 'member-owners');
+        try {
+          for (const name of (await readdir(markersDir)).sort()) {
+            const full = join(markersDir, name);
+            const st = await lstat(full);
+            if (st.isFile()) {
+              preservedMarkers.push({
+                name,
+                bytes: new Uint8Array(await readFile(full)),
+                mode: st.mode & 0o7777,
+              });
+            }
+          }
+        } catch {
+          // No member markers at this barrier.
+        }
+        throw HALT_SEED_SENTINEL;
+      }
+    },
+  });
+
+  await commitArtifactPair(ports, {
+    pair: paths.pair,
+    manifest: Object.freeze({
+      kind: 'edit' as const,
+      request: Object.freeze({
+        edits: Object.freeze([
+          Object.freeze({ kind: 'set-default' as const, field: 'scope', value: 'user' }),
+        ]),
+      }),
+    }),
+    lock: Object.freeze({ kind: 'replace' as const, lock: lockFor(EDIT_AFTER) }),
+  });
+
+  if (capturedOperationId === null) {
+    throw new Error(`in-process seed did not reach barrier ${JSON.stringify(seed)}`);
+  }
+
+  const lockIdentities = new Map<string, string>();
+  for (const lockDir of preservedLocks) {
+    try {
+      await mkdir(lockDir, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    const st = await lstat(lockDir);
+    lockIdentities.set(lockDir, `${st.dev}:${st.ino}`);
+  }
+  if (preservedMarkers.length > 0) {
+    const markersDir = join(coordinationRoot, 'member-owners');
+    await mkdir(markersDir, { recursive: true, mode: 0o700 });
+    for (const marker of preservedMarkers) {
+      const full = join(markersDir, marker.name);
+      const parsed = JSON.parse(decoder.decode(marker.bytes).trimEnd()) as {
+        member: { target: string };
+        lockDirectoryIdentity: string;
+      };
+      const updatedIdentity = lockIdentities.get(`${parsed.member.target}.lock`);
+      const bytes =
+        updatedIdentity === undefined
+          ? marker.bytes
+          : encoder.encode(
+              `${JSON.stringify({ ...parsed, lockDirectoryIdentity: updatedIdentity })}\n`,
+            );
+      await writeFile(full, bytes, { mode: marker.mode });
+      await chmod(full, marker.mode);
+    }
+  }
+  await expireKilledCentralLock(root);
+  return capturedOperationId;
+};
+
 const runSeededRecoveryWorker = async (
   label: string,
   seed: Readonly<Record<string, unknown>>,
@@ -1772,9 +1911,7 @@ const runSeededRecoveryWorker = async (
 }> => {
   const root = await makeRoot(label);
   const paths = await prepareCrashPair(root);
-  const seeded = await runCrashWorker(root, seed, 'SIGKILL', crashCommitStart());
-  expect(seeded.reached, `${label}: failed to seed recovery state`).not.toBeNull();
-  await expireKilledCentralLock(root);
+  await seedRecoveryStateInProcess(root, paths, seed);
   const outcome = await runCrashWorker(root, selector, mode, {
     kind: 'start',
     operation: 'recover',
@@ -1842,9 +1979,7 @@ const runSeededCancellationWorker = async (
 }> => {
   const root = await makeRoot(label);
   const paths = await prepareCrashPair(root);
-  const seeded = await runCrashWorker(root, seed, 'SIGKILL', crashCommitStart());
-  expect(seeded.reached, `${label}: failed to seed recovery state`).not.toBeNull();
-  await expireKilledCentralLock(root);
+  await seedRecoveryStateInProcess(root, paths, seed);
   const actions = requestedCommitActions();
   const start =
     path === 'resume'
@@ -1866,29 +2001,85 @@ const runSeededCancellationWorker = async (
 
 describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation', () => {
   test('discovers exact structured transcripts for commit, resume, rollback, and cleanup', async () => {
-    const commitRoot = await makeRoot('trace-commit');
-    await prepareCrashPair(commitRoot);
-    const commit = await runCrashWorker(commitRoot, {}, 'TRACE', crashCommitStart());
-    expect(commit.result).toMatchObject({
-      kind: 'result',
-      operation: 'commit',
-      result: { ok: true },
-    });
-    const resume = await traceRecoveryPath('resume', MIXED_RECOVERY_SEED, 'resume');
-    const rollback = await traceRecoveryPath('rollback', ROLLBACK_RECOVERY_SEED, 'rollback');
-    const cleanup = await traceRecoveryPath('cleanup', COMMITTED_RECOVERY_SEED, 'resume');
-    const partialRoot = await makeRoot('trace-partial-failure');
-    await prepareCrashPair(partialRoot);
-    const partialFailure = await runCrashWorker(partialRoot, {}, 'TRACE', {
-      ...crashCommitStart(),
-      operation: 'commit-partial-failure',
-      failExclusiveWriteAfterBytes: 7,
-    });
+    const [
+      commit,
+      resume,
+      rollback,
+      cleanup,
+      partialFailure,
+      capCommit,
+      capResume,
+      capRollback,
+      capCleanup,
+    ] = await Promise.all([
+      (async () => {
+        const commitRoot = await makeRoot('trace-commit');
+        await prepareCrashPair(commitRoot);
+        const result = await runCrashWorker(commitRoot, {}, 'TRACE', crashCommitStart());
+        expect(result.result).toMatchObject({
+          kind: 'result',
+          operation: 'commit',
+          result: { ok: true },
+        });
+        return result;
+      })(),
+      traceRecoveryPath('resume', MIXED_RECOVERY_SEED, 'resume'),
+      traceRecoveryPath('rollback', ROLLBACK_RECOVERY_SEED, 'rollback'),
+      traceRecoveryPath('cleanup', COMMITTED_RECOVERY_SEED, 'resume'),
+      (async () => {
+        const partialRoot = await makeRoot('trace-partial-failure');
+        await prepareCrashPair(partialRoot);
+        return runCrashWorker(partialRoot, {}, 'TRACE', {
+          ...crashCommitStart(),
+          operation: 'commit-partial-failure',
+          failExclusiveWriteAfterBytes: 7,
+        });
+      })(),
+      traceCapabilityPath('commit'),
+      traceCapabilityPath('resume'),
+      traceCapabilityPath('rollback'),
+      traceCapabilityPath('cleanup'),
+    ]);
+    await Promise.all(
+      (
+        [
+          ['mixed', MIXED_RECOVERY_SEED],
+          ['rollback', ROLLBACK_RECOVERY_SEED],
+          ['committed', COMMITTED_RECOVERY_SEED],
+        ] as const
+      ).map(async ([name, seed]) => {
+        const [sigkillRoot, inProcessRoot] = await Promise.all([
+          makeRoot(`seed-verify-sigkill-${name}`),
+          makeRoot(`seed-verify-inproc-${name}`),
+        ]);
+        const [sigkillPaths, inProcessPaths] = await Promise.all([
+          prepareCrashPair(sigkillRoot),
+          prepareCrashPair(inProcessRoot),
+        ]);
+        const [sigkillOutcome, inProcessOpId] = await Promise.all([
+          (async () => {
+            const out = await runCrashWorker(sigkillRoot, seed, 'SIGKILL', crashCommitStart());
+            expect(out.reached, `${name}: real SIGKILL seed failed`).not.toBeNull();
+            await expireKilledCentralLock(sigkillRoot);
+            return out;
+          })(),
+          seedRecoveryStateInProcess(inProcessRoot, inProcessPaths, seed),
+        ]);
+        const [sigkillSnap, inProcessSnap] = await Promise.all([
+          crashResidueSnapshot(sigkillRoot, sigkillPaths, sigkillOutcome.barriers[0]?.operationId),
+          crashResidueSnapshot(inProcessRoot, inProcessPaths, inProcessOpId),
+        ]);
+        expect(
+          serializeCrashResidueSnapshot(inProcessSnap),
+          `${name}: in-process seed drifted from real SIGKILL seed`,
+        ).toBe(serializeCrashResidueSnapshot(sigkillSnap));
+      }),
+    );
     const capabilities = {
-      commit: await traceCapabilityPath('commit'),
-      resume: await traceCapabilityPath('resume'),
-      rollback: await traceCapabilityPath('rollback'),
-      cleanup: await traceCapabilityPath('cleanup'),
+      commit: capCommit,
+      resume: capResume,
+      rollback: capRollback,
+      cleanup: capCleanup,
     };
     const transcripts = {
       commit: commit.barriers,
@@ -2292,142 +2483,155 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
   }, 20_000);
 
   test('serializes spawned central and cross-version target-lock contenders with exact cleanup', async () => {
-    const root = await makeRoot('spawn-lock-central');
-    const holder = spawnLockWorker(root, {
-      kind: 'hold',
-      policy: 'central',
-      target: 'global',
-      holdMs: 6_200,
-    });
-    expect(await holder.acquired).toMatchObject({
-      kind: 'acquired',
-      policy: 'central',
-      target: 'global',
-    });
-    const contender = spawnLockWorker(root, {
-      kind: 'contend',
-      policy: 'central',
-      target: 'global',
-      holdMs: 0,
-    });
-    expect(await contender.finished()).toMatchObject({
-      kind: 'result',
-      policy: 'central',
-      target: 'global',
-      ok: false,
-      error: { reason: 'lock-contention', exitCode: 3 },
-    });
-    expect(await holder.finished()).toMatchObject({
-      kind: 'result',
-      policy: 'central',
-      target: 'global',
-      ok: true,
-    });
-    const ports = await createTestNodeArtifactCoordinatorPorts(join(root, '.p2-ts04-coordination'));
-    await assertNoInternalResidue(ports, root);
-
-    const groupRoot = await makeRoot('spawn-lock-group');
-    const groupHolder = spawnLockWorker(groupRoot, {
-      kind: 'hold',
-      policy: 'group',
-      target: 'artifact.toml',
-      holdMs: 2_800,
-    });
-    expect(await groupHolder.acquired).toMatchObject({ kind: 'acquired', policy: 'group' });
-    const groupPorts = await createTestNodeArtifactCoordinatorPorts(
-      join(groupRoot, '.p2-ts04-coordination'),
-    );
-    const groupPair = pairFor(
-      join(groupRoot, 'artifact.toml'),
-      join(groupRoot, 'artifact.toml.peer'),
-    );
-    let groupEntered = false;
-    await expect(
-      withArtifactGroupLock(groupPorts, groupPair, undefined, async (lease) => {
-        await lease.acquireCompatibilityTargets([groupPair.file.path, groupPair.lockfile.path]);
-        groupEntered = true;
-      }),
-    ).rejects.toMatchObject({ reason: 'lock-contention', exitCode: 3 });
-    expect(groupEntered).toBeFalse();
-    expect(await groupHolder.finished()).toMatchObject({ kind: 'result', ok: true });
-    await assertNoInternalResidue(groupPorts, groupRoot);
-
-    const oldRoot = await makeRoot('spawn-lock-old-writer');
-    const oldWriter = spawnLockWorker(oldRoot, {
-      kind: 'hold',
-      policy: 'legacy-compatibility',
-      target: 'artifact.toml',
-      holdMs: 6_200,
-    });
-    expect(await oldWriter.acquired).toMatchObject({
-      kind: 'acquired',
-      policy: 'legacy-compatibility',
-    });
-    const oldPorts = await createTestNodeArtifactCoordinatorPorts(
-      join(oldRoot, '.p2-ts04-coordination'),
-    );
-    const oldPair = pairFor(join(oldRoot, 'artifact.toml'), join(oldRoot, 'artifact.lock'));
-    let oldEntered = false;
-    await expect(
-      withArtifactGroupLock(oldPorts, oldPair, undefined, async (lease) => {
-        await lease.acquireCompatibilityTargets([oldPair.file.path, oldPair.lockfile.path]);
-        oldEntered = true;
-      }),
-    ).rejects.toMatchObject({ reason: 'lock-contention', exitCode: 3 });
-    expect(oldEntered).toBeFalse();
-    expect(await oldWriter.finished()).toMatchObject({ kind: 'result', ok: true });
-    await assertNoInternalResidue(oldPorts, oldRoot);
-
-    const killedRoot = await makeRoot('spawn-lock-killed-marked');
-    const killedHolder = spawnLockWorker(killedRoot, {
-      kind: 'hold',
-      policy: 'group',
-      target: 'artifact.toml',
-      holdMs: 19_000,
-    });
-    expect(await killedHolder.acquired).toMatchObject({ kind: 'acquired', policy: 'group' });
-    killedHolder.kill();
-    await expect(killedHolder.finished()).rejects.toThrow(/lock fixture exited/u);
-    await expireKilledCentralLock(killedRoot);
-    const killedPorts = await createTestNodeArtifactCoordinatorPorts(
-      join(killedRoot, '.p2-ts04-coordination'),
-    );
-    const killedPair = pairFor(
-      join(killedRoot, 'artifact.toml'),
-      join(killedRoot, 'artifact.toml.peer'),
-    );
-    let killedRecoveryEntered = false;
-    await withArtifactGroupLock(killedPorts, killedPair, undefined, async (lease) => {
-      await lease.acquireCompatibilityTargets([killedPair.file.path, killedPair.lockfile.path]);
-      killedRecoveryEntered = true;
-    });
-    expect(killedRecoveryEntered).toBeTrue();
-    await assertNoInternalResidue(killedPorts, killedRoot);
-
-    const legacyRoot = await makeRoot('legacy-target-lock');
-    const legacyPorts = await createTestNodeArtifactCoordinatorPorts(
-      join(legacyRoot, '.p2-ts04-coordination'),
-    );
-    const legacyPair = pairFor(
-      join(legacyRoot, 'artifact.toml'),
-      join(legacyRoot, 'artifact.lock'),
-    );
-    await mkdir(`${legacyPair.file.path}.lock`);
-    let entered = false;
-    await expect(
-      withArtifactGroupLock(legacyPorts, legacyPair, undefined, async (lease) => {
-        await lease.acquireCompatibilityTargets([legacyPair.file.path, legacyPair.lockfile.path]);
-        entered = true;
-      }),
-    ).rejects.toMatchObject({ reason: 'lock-contention', exitCode: 3 });
-    expect(entered).toBeFalse();
-    await rm(`${legacyPair.file.path}.lock`, { recursive: true });
-    await withArtifactGroupLock(legacyPorts, legacyPair, undefined, async (lease) => {
-      await lease.acquireCompatibilityTargets([legacyPair.file.path, legacyPair.lockfile.path]);
-      entered = true;
-    });
-    expect(entered).toBeTrue();
-    await assertNoInternalResidue(legacyPorts, legacyRoot);
+    await Promise.all([
+      (async () => {
+        const root = await makeRoot('spawn-lock-central');
+        const holder = spawnLockWorker(root, {
+          kind: 'hold',
+          policy: 'central',
+          target: 'global',
+          holdMs: 6_200,
+        });
+        expect(await holder.acquired).toMatchObject({
+          kind: 'acquired',
+          policy: 'central',
+          target: 'global',
+        });
+        const contender = spawnLockWorker(root, {
+          kind: 'contend',
+          policy: 'central',
+          target: 'global',
+          holdMs: 0,
+        });
+        expect(await contender.finished()).toMatchObject({
+          kind: 'result',
+          policy: 'central',
+          target: 'global',
+          ok: false,
+          error: { reason: 'lock-contention', exitCode: 3 },
+        });
+        expect(await holder.finished()).toMatchObject({
+          kind: 'result',
+          policy: 'central',
+          target: 'global',
+          ok: true,
+        });
+        const ports = await createTestNodeArtifactCoordinatorPorts(
+          join(root, '.p2-ts04-coordination'),
+        );
+        await assertNoInternalResidue(ports, root);
+      })(),
+      (async () => {
+        const groupRoot = await makeRoot('spawn-lock-group');
+        const groupHolder = spawnLockWorker(groupRoot, {
+          kind: 'hold',
+          policy: 'group',
+          target: 'artifact.toml',
+          holdMs: 2_800,
+        });
+        expect(await groupHolder.acquired).toMatchObject({ kind: 'acquired', policy: 'group' });
+        const groupPorts = await createTestNodeArtifactCoordinatorPorts(
+          join(groupRoot, '.p2-ts04-coordination'),
+        );
+        const groupPair = pairFor(
+          join(groupRoot, 'artifact.toml'),
+          join(groupRoot, 'artifact.toml.peer'),
+        );
+        let groupEntered = false;
+        await expect(
+          withArtifactGroupLock(groupPorts, groupPair, undefined, async (lease) => {
+            await lease.acquireCompatibilityTargets([groupPair.file.path, groupPair.lockfile.path]);
+            groupEntered = true;
+          }),
+        ).rejects.toMatchObject({ reason: 'lock-contention', exitCode: 3 });
+        expect(groupEntered).toBeFalse();
+        expect(await groupHolder.finished()).toMatchObject({ kind: 'result', ok: true });
+        await assertNoInternalResidue(groupPorts, groupRoot);
+      })(),
+      (async () => {
+        const oldRoot = await makeRoot('spawn-lock-old-writer');
+        const oldWriter = spawnLockWorker(oldRoot, {
+          kind: 'hold',
+          policy: 'legacy-compatibility',
+          target: 'artifact.toml',
+          holdMs: 6_200,
+        });
+        expect(await oldWriter.acquired).toMatchObject({
+          kind: 'acquired',
+          policy: 'legacy-compatibility',
+        });
+        const oldPorts = await createTestNodeArtifactCoordinatorPorts(
+          join(oldRoot, '.p2-ts04-coordination'),
+        );
+        const oldPair = pairFor(join(oldRoot, 'artifact.toml'), join(oldRoot, 'artifact.lock'));
+        let oldEntered = false;
+        await expect(
+          withArtifactGroupLock(oldPorts, oldPair, undefined, async (lease) => {
+            await lease.acquireCompatibilityTargets([oldPair.file.path, oldPair.lockfile.path]);
+            oldEntered = true;
+          }),
+        ).rejects.toMatchObject({ reason: 'lock-contention', exitCode: 3 });
+        expect(oldEntered).toBeFalse();
+        expect(await oldWriter.finished()).toMatchObject({ kind: 'result', ok: true });
+        await assertNoInternalResidue(oldPorts, oldRoot);
+      })(),
+      (async () => {
+        const killedRoot = await makeRoot('spawn-lock-killed-marked');
+        const killedHolder = spawnLockWorker(killedRoot, {
+          kind: 'hold',
+          policy: 'group',
+          target: 'artifact.toml',
+          holdMs: 19_000,
+        });
+        expect(await killedHolder.acquired).toMatchObject({ kind: 'acquired', policy: 'group' });
+        killedHolder.kill();
+        await expect(killedHolder.finished()).rejects.toThrow(/lock fixture exited/u);
+        await expireKilledCentralLock(killedRoot);
+        const killedPorts = await createTestNodeArtifactCoordinatorPorts(
+          join(killedRoot, '.p2-ts04-coordination'),
+        );
+        const killedPair = pairFor(
+          join(killedRoot, 'artifact.toml'),
+          join(killedRoot, 'artifact.toml.peer'),
+        );
+        let killedRecoveryEntered = false;
+        await withArtifactGroupLock(killedPorts, killedPair, undefined, async (lease) => {
+          await lease.acquireCompatibilityTargets([killedPair.file.path, killedPair.lockfile.path]);
+          killedRecoveryEntered = true;
+        });
+        expect(killedRecoveryEntered).toBeTrue();
+        await assertNoInternalResidue(killedPorts, killedRoot);
+      })(),
+      (async () => {
+        const legacyRoot = await makeRoot('legacy-target-lock');
+        const legacyPorts = await createTestNodeArtifactCoordinatorPorts(
+          join(legacyRoot, '.p2-ts04-coordination'),
+        );
+        const legacyPair = pairFor(
+          join(legacyRoot, 'artifact.toml'),
+          join(legacyRoot, 'artifact.lock'),
+        );
+        await mkdir(`${legacyPair.file.path}.lock`);
+        let entered = false;
+        await expect(
+          withArtifactGroupLock(legacyPorts, legacyPair, undefined, async (lease) => {
+            await lease.acquireCompatibilityTargets([
+              legacyPair.file.path,
+              legacyPair.lockfile.path,
+            ]);
+            entered = true;
+          }),
+        ).rejects.toMatchObject({ reason: 'lock-contention', exitCode: 3 });
+        expect(entered).toBeFalse();
+        await rm(`${legacyPair.file.path}.lock`, { recursive: true });
+        await withArtifactGroupLock(legacyPorts, legacyPair, undefined, async (lease) => {
+          await lease.acquireCompatibilityTargets([legacyPair.file.path, legacyPair.lockfile.path]);
+          entered = true;
+        });
+        expect(entered).toBeTrue();
+        await assertNoInternalResidue(legacyPorts, legacyRoot);
+      })(),
+    ]);
   }, 30_000);
 
   test('executes collision retry, backup collision, no-replace, and the exact two-directory transcript', async () => {
@@ -2715,7 +2919,7 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
   test('injects every declared fault point across all four pair states without a mixed terminal pair', async () => {
     const executed = new Set<string>();
     const unresolved: string[] = [];
-    let expected = 0;
+    const faultRows: { state: PairState; point: string }[] = [];
     for (const state of recoveryFixture().pairStates as readonly PairState[]) {
       for (const point of recoveryFixture().faultPoints) {
         const requiresExistingLock = point.includes('/lock.backup');
@@ -2726,53 +2930,55 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
         if (requiresExistingManifest && state !== 'present-absent' && state !== 'present-present') {
           continue;
         }
-        expected += 1;
-        const root = await makeRoot(`fault-${state}-${executed.size}`);
-        const base = await createTestNodeArtifactCoordinatorPorts(join(root, 'coordination'));
-        const scenario = await pairScenario(root, state);
-        const traced = tracePorts(base, root, {
-          failEvent: point,
-          failCode: 'EIO',
-          once: true,
-        });
-        const result = await commitArtifactPair(traced.ports, scenario.request);
-        const label = `${state}:${point}`;
-        expect(
-          traced.events.some((event) => eventMatches(event, point)),
-          `${label}: not reached`,
-        ).toBeTrue();
-        executed.add(label);
-        expect(result.ok, `${label}: injected fault returned success`).toBeFalse();
-        if (!result.ok) {
-          expect(
-            ['filesystem-failure', 'recovery-conflict'].includes(result.error.reason),
-            `${label}:${result.error.reason}`,
-          ).toBeTrue();
-          expect(JSON.stringify(result), label).not.toContain(SECRET_CANARY);
-        }
-
-        const read = await readCoordinatedArtifactPair(base, scenario.pair);
-        if (!read.ok) {
-          unresolved.push(`${label}:${read.error.reason}`);
-          continue;
-        }
-        const manifest = await bytesAt(scenario.pair.file.path);
-        const lock = await bytesAt(scenario.pair.lockfile.path);
-        const fullBefore =
-          sameOptionalBytes(manifest, scenario.beforeManifest) &&
-          sameOptionalBytes(lock, scenario.beforeLock);
-        const fullAfter =
-          sameOptionalBytes(manifest, scenario.afterManifest) &&
-          sameOptionalBytes(lock, scenario.afterLock);
-        expect(fullBefore || fullAfter, `${label}: mixed terminal pair`).toBeTrue();
-        expect(await recoverArtifactPair(base, scenario.pair, 'rollback'), label).toEqual({
-          ok: true,
-          value: 'clean',
-        });
-        await assertNoInternalResidue(base, root);
+        faultRows.push({ state, point });
       }
     }
-    expect(executed.size).toBe(expected);
+    await forEachBounded(faultRows, WORKER_CONCURRENCY, async ({ state, point }, index) => {
+      const root = await makeRoot(`fault-${state}-${index}`);
+      const base = await createTestNodeArtifactCoordinatorPorts(join(root, 'coordination'));
+      const scenario = await pairScenario(root, state);
+      const traced = tracePorts(base, root, {
+        failEvent: point,
+        failCode: 'EIO',
+        once: true,
+      });
+      const result = await commitArtifactPair(traced.ports, scenario.request);
+      const label = `${state}:${point}`;
+      expect(
+        traced.events.some((event) => eventMatches(event, point)),
+        `${label}: not reached`,
+      ).toBeTrue();
+      executed.add(label);
+      expect(result.ok, `${label}: injected fault returned success`).toBeFalse();
+      if (!result.ok) {
+        expect(
+          ['filesystem-failure', 'recovery-conflict'].includes(result.error.reason),
+          `${label}:${result.error.reason}`,
+        ).toBeTrue();
+        expect(JSON.stringify(result), label).not.toContain(SECRET_CANARY);
+      }
+
+      const read = await readCoordinatedArtifactPair(base, scenario.pair);
+      if (!read.ok) {
+        unresolved.push(`${label}:${read.error.reason}`);
+        return;
+      }
+      const manifest = await bytesAt(scenario.pair.file.path);
+      const lock = await bytesAt(scenario.pair.lockfile.path);
+      const fullBefore =
+        sameOptionalBytes(manifest, scenario.beforeManifest) &&
+        sameOptionalBytes(lock, scenario.beforeLock);
+      const fullAfter =
+        sameOptionalBytes(manifest, scenario.afterManifest) &&
+        sameOptionalBytes(lock, scenario.afterLock);
+      expect(fullBefore || fullAfter, `${label}: mixed terminal pair`).toBeTrue();
+      expect(await recoverArtifactPair(base, scenario.pair, 'rollback'), label).toEqual({
+        ok: true,
+        value: 'clean',
+      });
+      await assertNoInternalResidue(base, root);
+    });
+    expect(executed.size).toBe(faultRows.length);
     expect(unresolved, 'fault points did not resolve through coordinated read').toEqual([]);
   }, 120_000);
 
@@ -2785,7 +2991,7 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
     );
     const executed = new Set<string>();
     const wrongClassifications: string[] = [];
-    await forEachBounded(rows, 8, async ({ code, path, key }, index) => {
+    await forEachBounded(rows, WORKER_CONCURRENCY, async ({ code, path, key }, index) => {
       const separator = key.lastIndexOf('|');
       const signature = key.slice(0, separator);
       const occurrence = Number(key.slice(separator + 1));
@@ -2799,9 +3005,7 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
             : path === 'rollback'
               ? ROLLBACK_RECOVERY_SEED
               : MIXED_RECOVERY_SEED;
-        const seeded = await runCrashWorker(root, seed, 'SIGKILL', crashCommitStart());
-        expect(seeded.reached, `${label}: failed seed`).not.toBeNull();
-        await expireKilledCentralLock(root);
+        await seedRecoveryStateInProcess(root, paths, seed);
       }
       const base = await createTestNodeArtifactCoordinatorPorts(
         join(root, '.p2-ts04-coordination'),
@@ -2928,7 +3132,10 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
         recoveryFixture().physicalPartialFailureResidueBySelector,
       ],
     } as const;
-    for (const path of ['commit', 'resume', 'rollback', 'cleanup'] as const) {
+    const physicalRows = (['commit', 'resume', 'rollback', 'cleanup'] as const).flatMap((path) =>
+      fixture[path].map((key, index) => ({ path, key, index })),
+    );
+    await forEachBounded(physicalRows, WORKER_CONCURRENCY, async ({ path, key, index }) => {
       const seed =
         path === 'cleanup'
           ? COMMITTED_RECOVERY_SEED
@@ -2936,27 +3143,56 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
             ? ROLLBACK_RECOVERY_SEED
             : MIXED_RECOVERY_SEED;
       const direction = path === 'rollback' || path === 'commit' ? 'rollback' : 'resume';
-      for (const [index, key] of fixture[path].entries()) {
-        const selector = physicalSelectorFromKey(key);
-        let root: string;
-        let paths: Awaited<ReturnType<typeof prepareCrashPair>>;
-        let outcome: CrashWorkerOutcome;
-        if (path === 'commit') {
-          root = await makeRoot(`physical-${path}-${index}`);
-          paths = await prepareCrashPair(root);
-          outcome = await runCrashWorker(root, selector, 'SIGKILL', crashCommitStart());
-        } else {
-          const run = await runSeededRecoveryWorker(
-            `physical-${path}-${index}`,
-            seed,
-            direction,
-            selector,
-            'SIGKILL',
-          );
-          ({ root, paths, outcome } = run);
-        }
-        expect(outcome.reached, `${path}:${key}`).not.toBeNull();
-        expect(outcome.exitCode, `${path}:${key}`).not.toBe(0);
+      const selector = physicalSelectorFromKey(key);
+      let root: string;
+      let paths: Awaited<ReturnType<typeof prepareCrashPair>>;
+      let outcome: CrashWorkerOutcome;
+      if (path === 'commit') {
+        root = await makeRoot(`physical-${path}-${index}`);
+        paths = await prepareCrashPair(root);
+        outcome = await runCrashWorker(root, selector, 'SIGKILL', crashCommitStart());
+      } else {
+        const run = await runSeededRecoveryWorker(
+          `physical-${path}-${index}`,
+          seed,
+          direction,
+          selector,
+          'SIGKILL',
+        );
+        ({ root, paths, outcome } = run);
+      }
+      expect(outcome.reached, `${path}:${key}`).not.toBeNull();
+      expect(outcome.exitCode, `${path}:${key}`).not.toBe(0);
+      await assertExactCrashResidue(
+        root,
+        paths,
+        outcome,
+        `physical|${path}|${key}`,
+        physicalResidue[path][0],
+        physicalResidue[path][1],
+      );
+      const preservesUnownedCollision =
+        path === 'commit' &&
+        selector.area === 'transaction' &&
+        (selector.step === 'directory-created' || selector.step === 'owner-opened');
+      const foreignCollision = preservesUnownedCollision
+        ? await addForeignCollisionSentinel(root)
+        : null;
+      await expireKilledCentralLock(root);
+      const ports = await createTestNodeArtifactCoordinatorPorts(
+        join(root, '.p2-ts04-coordination'),
+      );
+      if (path === 'commit' && selector.area === 'stage' && selector.step === 'file-opened') {
+        const resumed = await recoverArtifactPair(ports, paths.pair, 'resume');
+        expect(resumed, `${path}:${key}`).toMatchObject({
+          ok: false,
+          error: { reason: 'recovery-conflict' },
+        });
+      }
+      const recovered = await recoverArtifactPair(ports, paths.pair, direction);
+      if (!recovered.ok && recovered.error.reason === 'recovery-record-invalid') {
+        expect(await recoverArtifactPair(ports, paths.pair, direction)).toEqual(recovered);
+        expect(await readCoordinatedArtifactPair(ports, paths.pair)).toEqual(recovered);
         await assertExactCrashResidue(
           root,
           paths,
@@ -2965,73 +3201,42 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
           physicalResidue[path][0],
           physicalResidue[path][1],
         );
-        const preservesUnownedCollision =
-          path === 'commit' &&
-          selector.area === 'transaction' &&
-          (selector.step === 'directory-created' || selector.step === 'owner-opened');
-        const foreignCollision = preservesUnownedCollision
-          ? await addForeignCollisionSentinel(root)
-          : null;
-        await expireKilledCentralLock(root);
-        const ports = await createTestNodeArtifactCoordinatorPorts(
-          join(root, '.p2-ts04-coordination'),
-        );
-        if (path === 'commit' && selector.area === 'stage' && selector.step === 'file-opened') {
-          const resumed = await recoverArtifactPair(ports, paths.pair, 'resume');
-          expect(resumed, `${path}:${key}`).toMatchObject({
-            ok: false,
-            error: { reason: 'recovery-conflict' },
-          });
-        }
-        const recovered = await recoverArtifactPair(ports, paths.pair, direction);
-        if (!recovered.ok && recovered.error.reason === 'recovery-record-invalid') {
-          expect(await recoverArtifactPair(ports, paths.pair, direction)).toEqual(recovered);
-          expect(await readCoordinatedArtifactPair(ports, paths.pair)).toEqual(recovered);
-          await assertExactCrashResidue(
-            root,
-            paths,
-            outcome,
-            `physical|${path}|${key}`,
-            physicalResidue[path][0],
-            physicalResidue[path][1],
-          );
-          exercised.add(`${path}:${key}`);
-          continue;
-        }
-        expect(recovered.ok, `${path}:${key}:${JSON.stringify(recovered)}`).toBeTrue();
-        const commitRemovalFinished =
-          path === 'commit' &&
-          selector.area === 'recovery' &&
-          (selector.step === 'file-unlinked' ||
-            (selector.step === 'directory-fsynced' &&
-              typeof selector.occurrence === 'number' &&
-              selector.occurrence >= 11) ||
-            (selector.step.startsWith('temp-') &&
-              selector.step !== 'temp-opened' &&
-              selector.occurrence === 10) ||
-            (selector.step.startsWith('temp-') &&
-              typeof selector.occurrence === 'number' &&
-              selector.occurrence >= 11));
-        const shouldBeAfter = path === 'resume' || path === 'cleanup' || commitRemovalFinished;
-        expect(await bytesAt(paths.manifestPath), `${path}:${key}`).toEqual(
-          encoder.encode(shouldBeAfter ? EDIT_AFTER : EDIT_BEFORE),
-        );
-        expect(await bytesAt(paths.lockPath), `${path}:${key}`).toEqual(
-          lockBytesFor(shouldBeAfter ? EDIT_AFTER : EDIT_BEFORE),
-        );
-        expect(await recoverArtifactPair(ports, paths.pair, direction)).toEqual({
-          ok: true,
-          value: 'clean',
-        });
-        expect(await readCoordinatedArtifactPair(ports, paths.pair)).toMatchObject({ ok: true });
-        if (foreignCollision !== null)
-          await assertForeignCollisionUnchanged(ports, root, foreignCollision);
-        else await assertNoInternalResidue(ports, root);
         exercised.add(`${path}:${key}`);
+        return;
       }
-    }
+      expect(recovered.ok, `${path}:${key}:${JSON.stringify(recovered)}`).toBeTrue();
+      const commitRemovalFinished =
+        path === 'commit' &&
+        selector.area === 'recovery' &&
+        (selector.step === 'file-unlinked' ||
+          (selector.step === 'directory-fsynced' &&
+            typeof selector.occurrence === 'number' &&
+            selector.occurrence >= 11) ||
+          (selector.step.startsWith('temp-') &&
+            selector.step !== 'temp-opened' &&
+            selector.occurrence === 10) ||
+          (selector.step.startsWith('temp-') &&
+            typeof selector.occurrence === 'number' &&
+            selector.occurrence >= 11));
+      const shouldBeAfter = path === 'resume' || path === 'cleanup' || commitRemovalFinished;
+      expect(await bytesAt(paths.manifestPath), `${path}:${key}`).toEqual(
+        encoder.encode(shouldBeAfter ? EDIT_AFTER : EDIT_BEFORE),
+      );
+      expect(await bytesAt(paths.lockPath), `${path}:${key}`).toEqual(
+        lockBytesFor(shouldBeAfter ? EDIT_AFTER : EDIT_BEFORE),
+      );
+      expect(await recoverArtifactPair(ports, paths.pair, direction)).toEqual({
+        ok: true,
+        value: 'clean',
+      });
+      expect(await readCoordinatedArtifactPair(ports, paths.pair)).toMatchObject({ ok: true });
+      if (foreignCollision !== null)
+        await assertForeignCollisionUnchanged(ports, root, foreignCollision);
+      else await assertNoInternalResidue(ports, root);
+      exercised.add(`${path}:${key}`);
+    });
 
-    for (const [index, partialKey] of fixture.partialFailure.entries()) {
+    await forEachBounded(fixture.partialFailure, WORKER_CONCURRENCY, async (partialKey, index) => {
       const partialSelector = physicalSelectorFromKey(partialKey);
       const partialRoot = await makeRoot(`physical-partial-failure-${index}`);
       const partialPaths = await prepareCrashPair(partialRoot);
@@ -3066,7 +3271,7 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
           recovered,
         );
         exercised.add(`partialFailure:${partialKey}`);
-        continue;
+        return;
       }
       expect(recovered, partialKey).toMatchObject({ ok: true });
       expect(await bytesAt(partialPaths.manifestPath), partialKey).toEqual(
@@ -3083,7 +3288,7 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
         await assertForeignCollisionUnchanged(partialPorts, partialRoot, foreignCollision);
       else await assertNoInternalResidue(partialPorts, partialRoot);
       exercised.add(`partialFailure:${partialKey}`);
-    }
+    });
     expect(exercised.size).toBe(
       fixture.commit.length +
         fixture.resume.length +
@@ -3094,55 +3299,58 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
   }, 300_000);
 
   test('discovers every crashed overlap before a new pair commit', async () => {
-    const names = new Map<string, string>();
-    for (const [index, row] of recoveryFixture().overlapFollowups.entries()) {
-      const root = await makeRoot(`overlap-crash-${index}`);
-      names.set('A', join(root, 'manifest.toml'));
-      names.set('B', join(root, 'manifest.lock'));
-      names.set('C', join(root, 'C'));
-      const outcome = await runCrashWorker(
-        root,
-        { kind: 'record-durable', cursor: 'prepared' },
-        'SIGKILL',
-        {
-          kind: 'start',
-          operation: 'commit',
-          manifest: { kind: 'replace', source: EDIT_AFTER },
-          lock: { kind: 'replace', lock: lockFor(EDIT_AFTER) },
-        },
-      );
-      expect(outcome.reached).not.toBeNull();
-      const manifestPath = names.get(row.requested[0] as string);
-      const lockPath = names.get(row.requested[1] as string);
-      if (manifestPath === undefined || lockPath === undefined)
-        throw new Error('invalid overlap row');
-      const ports = await createTestNodeArtifactCoordinatorPorts(
-        join(root, '.p2-ts04-coordination'),
-      );
-      const pair = pairFor(manifestPath, lockPath);
-      const request: ArtifactPairMutationRequest = Object.freeze({
-        pair,
-        manifest: Object.freeze({ kind: 'replace' as const, bytes: encoder.encode(EDIT_AFTER) }),
-        lock: Object.freeze({ kind: 'replace' as const, lock: lockFor(EDIT_AFTER) }),
-      });
-      let committed = await commitArtifactPair(ports, request);
-      if (!committed.ok && committed.error.reason === 'lock-contention') {
-        await Bun.sleep(2_100);
-        committed = await commitArtifactPair(ports, request);
-      }
-      expect(committed, JSON.stringify(row)).toMatchObject({
-        ok: true,
-        value: { outcome: 'recovered-and-committed' },
-      });
-      expect(await bytesAt(manifestPath)).toEqual(encoder.encode(EDIT_AFTER));
-      expect(await bytesAt(lockPath)).toEqual(lockBytesFor(EDIT_AFTER));
-      expect(await recoverArtifactPair(ports, pair, 'rollback')).toEqual({
-        ok: true,
-        value: 'clean',
-      });
-      expect(await readCoordinatedArtifactPair(ports, pair)).toMatchObject({ ok: true });
-      await assertNoInternalResidue(ports, root);
-    }
+    await Promise.all(
+      recoveryFixture().overlapFollowups.map(async (row, index) => {
+        const root = await makeRoot(`overlap-crash-${index}`);
+        const names = new Map<string, string>([
+          ['A', join(root, 'manifest.toml')],
+          ['B', join(root, 'manifest.lock')],
+          ['C', join(root, 'C')],
+        ]);
+        const outcome = await runCrashWorker(
+          root,
+          { kind: 'record-durable', cursor: 'prepared' },
+          'SIGKILL',
+          {
+            kind: 'start',
+            operation: 'commit',
+            manifest: { kind: 'replace', source: EDIT_AFTER },
+            lock: { kind: 'replace', lock: lockFor(EDIT_AFTER) },
+          },
+        );
+        expect(outcome.reached).not.toBeNull();
+        const manifestPath = names.get(row.requested[0] as string);
+        const lockPath = names.get(row.requested[1] as string);
+        if (manifestPath === undefined || lockPath === undefined)
+          throw new Error('invalid overlap row');
+        const ports = await createTestNodeArtifactCoordinatorPorts(
+          join(root, '.p2-ts04-coordination'),
+        );
+        const pair = pairFor(manifestPath, lockPath);
+        const request: ArtifactPairMutationRequest = Object.freeze({
+          pair,
+          manifest: Object.freeze({ kind: 'replace' as const, bytes: encoder.encode(EDIT_AFTER) }),
+          lock: Object.freeze({ kind: 'replace' as const, lock: lockFor(EDIT_AFTER) }),
+        });
+        let committed = await commitArtifactPair(ports, request);
+        if (!committed.ok && committed.error.reason === 'lock-contention') {
+          await Bun.sleep(2_100);
+          committed = await commitArtifactPair(ports, request);
+        }
+        expect(committed, JSON.stringify(row)).toMatchObject({
+          ok: true,
+          value: { outcome: 'recovered-and-committed' },
+        });
+        expect(await bytesAt(manifestPath)).toEqual(encoder.encode(EDIT_AFTER));
+        expect(await bytesAt(lockPath)).toEqual(lockBytesFor(EDIT_AFTER));
+        expect(await recoverArtifactPair(ports, pair, 'rollback')).toEqual({
+          ok: true,
+          value: 'clean',
+        });
+        expect(await readCoordinatedArtifactPair(ports, pair)).toMatchObject({ ok: true });
+        await assertNoInternalResidue(ports, root);
+      }),
+    );
   }, 40_000);
 
   test('a coordinated reader resolves an interrupted mixed pair before exposing bytes', async () => {
@@ -3203,7 +3411,7 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
       Object.freeze({ kind: 'before-acquisition' }),
       ...fixture.commit.map(barrierSelectorFromKey),
     ];
-    for (const [index, selector] of selectors.entries()) {
+    await forEachBounded(selectors, WORKER_CONCURRENCY, async (selector, index) => {
       const root = await makeRoot(`sigint-${index}`);
       const paths = await prepareCrashPair(root);
       const outcome = await runCrashWorker(root, selector, 'SIGINT', crashCommitStart());
@@ -3242,54 +3450,55 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
         ok: true,
       });
       await assertNoInternalResidue(ports, root);
-    }
+    });
 
-    for (const path of ['resume', 'rollback', 'cleanup'] as const) {
+    const recoverySigintRows = (['resume', 'rollback', 'cleanup'] as const).flatMap((path) =>
+      fixture[path].map((key, index) => ({ path, key, index })),
+    );
+    await forEachBounded(recoverySigintRows, WORKER_CONCURRENCY, async ({ path, key, index }) => {
       const seed =
         path === 'cleanup'
           ? COMMITTED_RECOVERY_SEED
           : path === 'rollback'
             ? ROLLBACK_RECOVERY_SEED
             : MIXED_RECOVERY_SEED;
-      for (const [index, key] of fixture[path].entries()) {
-        const selector = barrierSelectorFromKey(key);
-        const run = await runSeededCancellationWorker(
-          `sigint-${path}-${index}`,
-          path,
-          seed,
-          selector,
-        );
-        expect(run.outcome.result, `${path}:${key}`).toMatchObject({
-          kind: 'result',
-          operation: path === 'resume' ? 'recover-then-commit' : 'commit',
-          result: {
-            ok: false,
-            error: {
-              reason: 'cancelled',
-              exitCode: 130,
-              durableState: 'unobserved-before',
-            },
+      const selector = barrierSelectorFromKey(key);
+      const run = await runSeededCancellationWorker(
+        `sigint-${path}-${index}`,
+        path,
+        seed,
+        selector,
+      );
+      expect(run.outcome.result, `${path}:${key}`).toMatchObject({
+        kind: 'result',
+        operation: path === 'resume' ? 'recover-then-commit' : 'commit',
+        result: {
+          ok: false,
+          error: {
+            reason: 'cancelled',
+            exitCode: 130,
+            durableState: 'unobserved-before',
           },
-        });
-        const shouldBeAfter = path !== 'rollback';
-        expect(await bytesAt(run.paths.manifestPath), `${path}:${key}`).toEqual(
-          encoder.encode(shouldBeAfter ? EDIT_AFTER : EDIT_BEFORE),
-        );
-        expect(await bytesAt(run.paths.lockPath), `${path}:${key}`).toEqual(
-          lockBytesFor(shouldBeAfter ? EDIT_AFTER : EDIT_BEFORE),
-        );
-        expect(await bytesAt(run.paths.manifestPath), `${path}:${key}:requested-edit`).not.toEqual(
-          encoder.encode(EDIT_REQUESTED),
-        );
-        expect(await bytesAt(run.paths.lockPath), `${path}:${key}:requested-lock`).not.toEqual(
-          lockBytesFor(EDIT_REQUESTED),
-        );
-        const ports = await createTestNodeArtifactCoordinatorPorts(
-          join(run.root, '.p2-ts04-coordination'),
-        );
-        await assertNoInternalResidue(ports, run.root);
-      }
-    }
+        },
+      });
+      const shouldBeAfter = path !== 'rollback';
+      expect(await bytesAt(run.paths.manifestPath), `${path}:${key}`).toEqual(
+        encoder.encode(shouldBeAfter ? EDIT_AFTER : EDIT_BEFORE),
+      );
+      expect(await bytesAt(run.paths.lockPath), `${path}:${key}`).toEqual(
+        lockBytesFor(shouldBeAfter ? EDIT_AFTER : EDIT_BEFORE),
+      );
+      expect(await bytesAt(run.paths.manifestPath), `${path}:${key}:requested-edit`).not.toEqual(
+        encoder.encode(EDIT_REQUESTED),
+      );
+      expect(await bytesAt(run.paths.lockPath), `${path}:${key}:requested-lock`).not.toEqual(
+        lockBytesFor(EDIT_REQUESTED),
+      );
+      const ports = await createTestNodeArtifactCoordinatorPorts(
+        join(run.root, '.p2-ts04-coordination'),
+      );
+      await assertNoInternalResidue(ports, run.root);
+    });
   }, 240_000);
 
   test('a recovery permission failure takes precedence over concurrent cancellation', async () => {
@@ -3346,7 +3555,7 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
     const crashable = (keys: readonly string[]) =>
       keys.filter((key) => /^(?:mutation-returned|object-verified|record-durable)\|/u.test(key));
     const commitSelectors = crashable(fixture.commit);
-    for (const [index, key] of commitSelectors.entries()) {
+    await forEachBounded(commitSelectors, WORKER_CONCURRENCY, async (key, index) => {
       const selector = barrierSelectorFromKey(key);
       const root = await makeRoot(`sigkill-commit-${index}`);
       const paths = await prepareCrashPair(root);
@@ -3381,9 +3590,12 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
       });
       expect(await readCoordinatedArtifactPair(ports, paths.pair), key).toEqual(snapshot);
       await assertNoInternalResidue(ports, root);
-    }
+    });
 
-    for (const path of ['resume', 'rollback', 'cleanup'] as const) {
+    const recoverySigkillRows = (['resume', 'rollback', 'cleanup'] as const).flatMap((path) =>
+      crashable(fixture[path]).map((key, index) => ({ path, key, index })),
+    );
+    await forEachBounded(recoverySigkillRows, WORKER_CONCURRENCY, async ({ path, key, index }) => {
       const seed =
         path === 'cleanup'
           ? COMMITTED_RECOVERY_SEED
@@ -3391,49 +3603,45 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
             ? ROLLBACK_RECOVERY_SEED
             : MIXED_RECOVERY_SEED;
       const direction = path === 'rollback' ? 'rollback' : 'resume';
-      const selectors = crashable(fixture[path]);
-      for (const [index, key] of selectors.entries()) {
-        const selector = barrierSelectorFromKey(key);
-        const run = await runSeededRecoveryWorker(
-          `sigkill-${path}-${index}`,
-          seed,
-          direction,
-          selector,
-          'SIGKILL',
-        );
-        expect(run.outcome.reached, `${path}:${key}`).not.toBeNull();
-        expect(run.outcome.exitCode, `${path}:${key}`).not.toBe(0);
-        await assertExactCrashResidue(
-          run.root,
-          run.paths,
-          run.outcome,
-          `structured|${path}|${key}`,
-          structuredResidue[path][0],
-          structuredResidue[path][1],
-        );
-        await expireKilledCentralLock(run.root);
-        const ports = await createTestNodeArtifactCoordinatorPorts(
-          join(run.root, '.p2-ts04-coordination'),
-        );
-        const recovered = await recoverArtifactPair(ports, run.paths.pair, direction);
-        expect(recovered.ok, `${path}:${key}:${JSON.stringify(recovered)}`).toBeTrue();
-        const shouldBeAfter = path !== 'rollback';
-        expect(await bytesAt(run.paths.manifestPath), `${path}:${key}`).toEqual(
-          encoder.encode(shouldBeAfter ? EDIT_AFTER : EDIT_BEFORE),
-        );
-        expect(await bytesAt(run.paths.lockPath), `${path}:${key}`).toEqual(
-          lockBytesFor(shouldBeAfter ? EDIT_AFTER : EDIT_BEFORE),
-        );
-        expect(
-          await recoverArtifactPair(ports, run.paths.pair, direction),
-          `${path}:${key}`,
-        ).toEqual({ ok: true, value: 'clean' });
-        expect(
-          await readCoordinatedArtifactPair(ports, run.paths.pair),
-          `${path}:${key}`,
-        ).toMatchObject({ ok: true });
-        await assertNoInternalResidue(ports, run.root);
-      }
-    }
+      const selector = barrierSelectorFromKey(key);
+      const run = await runSeededRecoveryWorker(
+        `sigkill-${path}-${index}`,
+        seed,
+        direction,
+        selector,
+        'SIGKILL',
+      );
+      expect(run.outcome.reached, `${path}:${key}`).not.toBeNull();
+      expect(run.outcome.exitCode, `${path}:${key}`).not.toBe(0);
+      await assertExactCrashResidue(
+        run.root,
+        run.paths,
+        run.outcome,
+        `structured|${path}|${key}`,
+        structuredResidue[path][0],
+        structuredResidue[path][1],
+      );
+      await expireKilledCentralLock(run.root);
+      const ports = await createTestNodeArtifactCoordinatorPorts(
+        join(run.root, '.p2-ts04-coordination'),
+      );
+      const recovered = await recoverArtifactPair(ports, run.paths.pair, direction);
+      expect(recovered.ok, `${path}:${key}:${JSON.stringify(recovered)}`).toBeTrue();
+      const shouldBeAfter = path !== 'rollback';
+      expect(await bytesAt(run.paths.manifestPath), `${path}:${key}`).toEqual(
+        encoder.encode(shouldBeAfter ? EDIT_AFTER : EDIT_BEFORE),
+      );
+      expect(await bytesAt(run.paths.lockPath), `${path}:${key}`).toEqual(
+        lockBytesFor(shouldBeAfter ? EDIT_AFTER : EDIT_BEFORE),
+      );
+      expect(await recoverArtifactPair(ports, run.paths.pair, direction), `${path}:${key}`).toEqual(
+        { ok: true, value: 'clean' },
+      );
+      expect(
+        await readCoordinatedArtifactPair(ports, run.paths.pair),
+        `${path}:${key}`,
+      ).toMatchObject({ ok: true });
+      await assertNoInternalResidue(ports, run.root);
+    });
   }, 300_000);
 });

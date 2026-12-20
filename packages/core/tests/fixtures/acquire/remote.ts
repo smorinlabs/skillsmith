@@ -1,4 +1,6 @@
-import { mkdir, writeFile, symlink, chmod, rm } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { chmod, cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   fetchRepo,
@@ -30,7 +32,7 @@ export interface RemoteFixture {
   rootHead: string;
 }
 
-const populateRemoteFixture = async (base: string): Promise<RemoteFixture> => {
+const populateRemoteTemplate = async (base: string): Promise<RemoteFixtureTemplate> => {
   // Create multi-work directory structure
   const multiWork = join(base, 'multi-work');
   await mkdir(join(multiWork, 'plugins', 'web', 'skills', 'review'), { recursive: true });
@@ -265,11 +267,84 @@ name: rootskill
   const rootGit = join(base, 'root.git');
   runGit(base, ['clone', '-q', '--bare', rootWork, rootGit]);
 
-  // Configure bare repos
+  // Configure bare repos and detach origin so the template contains no absolute paths.
   for (const bareRepo of [multiGit, singleGit, rootGit]) {
+    runGit(bareRepo, ['remote', 'remove', 'origin']);
     runGit(bareRepo, ['config', 'uploadpack.allowFilter', 'true']);
     runGit(bareRepo, ['config', 'uploadpack.allowReachableSHA1InWant', 'true']);
   }
+
+  return {
+    base,
+    multiHead,
+    multiTagSha,
+    multiAnnotatedCommit,
+    multiAnnotatedTagObject,
+    singleHead,
+    rootHead,
+  };
+};
+
+interface RemoteFixtureTemplate {
+  readonly base: string;
+  readonly multiHead: string;
+  readonly multiTagSha: string;
+  readonly multiAnnotatedCommit: string;
+  readonly multiAnnotatedTagObject: string;
+  readonly singleHead: string;
+  readonly rootHead: string;
+}
+
+const remoteTemplates = new Map<string, Promise<RemoteFixtureTemplate>>();
+const createdTemplateDirs = new Set<string>();
+let exitHookRegistered = false;
+
+const registerTemplateCleanup = (dir: string): void => {
+  createdTemplateDirs.add(dir);
+  if (!exitHookRegistered) {
+    exitHookRegistered = true;
+    process.on('exit', () => {
+      for (const path of createdTemplateDirs) {
+        try {
+          rmSync(path, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup on process exit.
+        }
+      }
+    });
+  }
+};
+
+const getRemoteFixtureTemplate = (): Promise<RemoteFixtureTemplate> => {
+  const dir = tmpdir();
+  let cached = remoteTemplates.get(dir);
+  if (cached === undefined) {
+    cached = (async () => {
+      const templateBase = await mkdtemp(join(dir, 'skillsmith-remote-template-'));
+      registerTemplateCleanup(templateBase);
+      try {
+        return await populateRemoteTemplate(templateBase);
+      } catch (error) {
+        remoteTemplates.delete(dir);
+        createdTemplateDirs.delete(templateBase);
+        await rm(templateBase, { recursive: true, force: true }).catch(() => undefined);
+        throw error;
+      }
+    })();
+    remoteTemplates.set(dir, cached);
+  }
+  return cached;
+};
+
+const materializeRemoteFixture = async (
+  base: string,
+  template: RemoteFixtureTemplate,
+): Promise<RemoteFixture> => {
+  await cp(template.base, base, { recursive: true, verbatimSymlinks: true });
+  const multiWork = join(base, 'multi-work');
+  const multiGit = join(base, 'multi.git');
+  const singleGit = join(base, 'single.git');
+  const rootGit = join(base, 'root.git');
 
   const multiUrl = `file://${multiGit}`;
   const singleUrl = `file://${singleGit}`;
@@ -290,13 +365,11 @@ name: rootskill
       cloneUrl: string,
       ref: string | null,
       signal?: AbortSignal,
-    ) =>
-      resolveRefViaLsRemote(ports, localClone(cloneUrl), ref, signal),
+    ) => resolveRefViaLsRemote(ports, localClone(cloneUrl), ref, signal),
     fetchRepo: (
       ports: Parameters<InstallSourceTransport['fetchRepo']>[0],
       options: Parameters<InstallSourceTransport['fetchRepo']>[1],
-    ) =>
-      fetchRepo(ports, { ...options, cloneUrl: localClone(options.cloneUrl) }),
+    ) => fetchRepo(ports, { ...options, cloneUrl: localClone(options.cloneUrl) }),
     listSkills: lsTreeSkills,
     materializeSkill: sparseCheckoutSkill,
   });
@@ -314,7 +387,7 @@ name: rootskill
     gitRewriteEnv[`GIT_CONFIG_VALUE_${index}`] = insteadOf;
   }
 
-  const fixture: RemoteFixture = {
+  return {
     base,
     multiUrl,
     singleUrl,
@@ -325,20 +398,22 @@ name: rootskill
     transport,
     gitRewriteEnv: Object.freeze(gitRewriteEnv),
     multiWork,
-    multiHead,
-    multiTagSha,
+    multiHead: template.multiHead,
+    multiTagSha: template.multiTagSha,
     multiAnnotatedTag: 'v2.0.0',
-    multiAnnotatedCommit,
-    multiAnnotatedTagObject,
-    singleHead,
-    rootHead,
+    multiAnnotatedCommit: template.multiAnnotatedCommit,
+    multiAnnotatedTagObject: template.multiAnnotatedTagObject,
+    singleHead: template.singleHead,
+    rootHead: template.rootHead,
   };
-
-  return fixture;
 };
 
-export const buildRemoteFixture = async (): Promise<RemoteFixture> =>
-  buildInTemporaryRoot('skillsmith-remote-', populateRemoteFixture);
+export const buildRemoteFixture = async (): Promise<RemoteFixture> => {
+  const template = await getRemoteFixtureTemplate();
+  return buildInTemporaryRoot('skillsmith-remote-', (base) =>
+    materializeRemoteFixture(base, template),
+  );
+};
 
 export const destroyRemoteFixture = async (f: RemoteFixture): Promise<void> => {
   await rm(f.base, { recursive: true, force: true });

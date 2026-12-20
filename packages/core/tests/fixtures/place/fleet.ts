@@ -1,4 +1,6 @@
-import { mkdir, writeFile, symlink, chmod, rm, realpath } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { chmod, cp, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { resolveRuntimeConfiguration } from '../../../src/config/runtime.ts';
 import { defaultRuntimePorts } from '../../../src/ports/default.ts';
@@ -23,7 +25,12 @@ export interface FixtureFleet {
   projectReal: string; // realpath of <base>/project (macOS /var → /private/var)
 }
 
-const populateFixtureFleet = async (base: string): Promise<FixtureFleet> => {
+interface FixtureFleetTemplate {
+  readonly base: string;
+  readonly headSha: string;
+}
+
+const populateFixtureFleetTemplate = async (base: string): Promise<FixtureFleetTemplate> => {
   const home = join(base, 'home');
   const data = join(base, 'data');
   const checkout = join(base, 'checkout');
@@ -32,107 +39,77 @@ const populateFixtureFleet = async (base: string): Promise<FixtureFleet> => {
   const gammaSrc = join(base, 'loose', 'gamma');
   const project = join(base, 'project');
 
-  // Create directory structure
-  await mkdir(join(checkout, 'plugins', 'fh', 'skills', 'alpha', 'bin'), { recursive: true });
-  await mkdir(join(checkout, 'plugins', 'fh', 'skills', 'beta'), { recursive: true });
-  await mkdir(join(base, 'loose', 'gamma'), { recursive: true });
-  await mkdir(join(home, '.claude', 'skills'), { recursive: true });
-  await mkdir(join(home, '.agents', 'skills'), { recursive: true });
-  await mkdir(join(home, '.codex', 'skills'), { recursive: true });
-  await mkdir(join(home, '.claude', 'skills', '.system'), { recursive: true });
-  await mkdir(data, { recursive: true });
+  await Promise.all([
+    mkdir(join(checkout, 'plugins', 'fh', 'skills', 'alpha', 'bin'), { recursive: true }),
+    mkdir(join(checkout, 'plugins', 'fh', 'skills', 'beta'), { recursive: true }),
+    mkdir(join(base, 'loose', 'gamma'), { recursive: true }),
+    mkdir(join(home, '.claude', 'skills', '.system'), { recursive: true }),
+    mkdir(join(home, '.claude', 'skills', 'copied'), { recursive: true }),
+    mkdir(join(home, '.agents', 'skills', 'dup'), { recursive: true }),
+    mkdir(join(home, '.codex', 'skills', 'dup'), { recursive: true }),
+    mkdir(data, { recursive: true }),
+    mkdir(project, { recursive: true }),
+  ]);
 
-  // Create alpha SKILL.md
-  await writeFile(
-    join(alphaSrc, 'SKILL.md'),
-    `---
+  await Promise.all([
+    writeFile(
+      join(alphaSrc, 'SKILL.md'),
+      `---
 name: alpha
 description: Fixture skill alpha.
 ---
 
 # alpha
 `,
-  );
-
-  // Create alpha/bin/run.sh with exec bit
-  await writeFile(
-    join(alphaSrc, 'bin', 'run.sh'),
-    `#!/bin/sh
+    ),
+    writeFile(
+      join(alphaSrc, 'bin', 'run.sh'),
+      `#!/bin/sh
 echo alpha
 `,
-  );
-  await chmod(join(alphaSrc, 'bin', 'run.sh'), 0o755);
-
-  // Create alpha/link.md as relative symlink to SKILL.md
-  await symlink('SKILL.md', join(alphaSrc, 'link.md'));
-
-  // Create beta SKILL.md
-  await writeFile(
-    join(betaSrc, 'SKILL.md'),
-    `---
+    ),
+    symlink('SKILL.md', join(alphaSrc, 'link.md')),
+    writeFile(
+      join(betaSrc, 'SKILL.md'),
+      `---
 name: beta
 description: Fixture skill beta.
 ---
 `,
-  );
-
-  // Create gamma SKILL.md
-  await writeFile(
-    join(gammaSrc, 'SKILL.md'),
-    `---
+    ),
+    writeFile(
+      join(gammaSrc, 'SKILL.md'),
+      `---
 name: gamma
 description: Non-git fixture skill.
 ---
 `,
-  );
-
-  // Create home/.claude/skills/alpha (absolute symlink to alphaSrc)
-  await symlink(resolve(alphaSrc), join(home, '.claude', 'skills', 'alpha'));
-
-  // Create home/.claude/skills/copied (hand-copied pinned dir)
-  await mkdir(join(home, '.claude', 'skills', 'copied'), { recursive: true });
-  await writeFile(
-    join(home, '.claude', 'skills', 'copied', 'SKILL.md'),
-    `---
+    ),
+    writeFile(
+      join(home, '.claude', 'skills', 'copied', 'SKILL.md'),
+      `---
 name: copied
 ---
 `,
-  );
-
-  // Create home/.claude/skills/dangler (dangling symlink)
-  await symlink(join(checkout, 'plugins', 'fh', 'skills', 'deleted'), join(home, '.claude', 'skills', 'dangler'));
-
-  // Create home/.claude/skills/.system/keep (dot entry)
-  await writeFile(join(home, '.claude', 'skills', '.system', 'keep'), 'content');
-
-  // Create home/.agents/skills/beta (absolute symlink to betaSrc)
-  await symlink(resolve(betaSrc), join(home, '.agents', 'skills', 'beta'));
-
-  // Create home/.codex/skills/legacy-only (absolute symlink to alphaSrc)
-  await symlink(resolve(alphaSrc), join(home, '.codex', 'skills', 'legacy-only'));
-
-  // Create home/.agents/skills/dup (real dir)
-  await mkdir(join(home, '.agents', 'skills', 'dup'), { recursive: true });
-  await writeFile(
-    join(home, '.agents', 'skills', 'dup', 'SKILL.md'),
-    `---
+    ),
+    writeFile(join(home, '.claude', 'skills', '.system', 'keep'), 'content'),
+    writeFile(
+      join(home, '.agents', 'skills', 'dup', 'SKILL.md'),
+      `---
 name: dup
 ---
 `,
-  );
-
-  // Create home/.codex/skills/dup (real dir)
-  await mkdir(join(home, '.codex', 'skills', 'dup'), { recursive: true });
-  await writeFile(
-    join(home, '.codex', 'skills', 'dup', 'SKILL.md'),
-    `---
+    ),
+    writeFile(
+      join(home, '.codex', 'skills', 'dup', 'SKILL.md'),
+      `---
 name: dup
 ---
 `,
-  );
-
-  // Create home/.codex/skills/gamma (absolute symlink to gammaSrc)
-  await symlink(resolve(gammaSrc), join(home, '.codex', 'skills', 'gamma'));
+    ),
+    writeFile(join(project, 'README.md'), '# project fixture\n'),
+  ]);
+  await chmod(join(alphaSrc, 'bin', 'run.sh'), 0o755);
 
   runGit(checkout, ['init', '-q', '-b', 'main']);
   runGit(checkout, [
@@ -159,14 +136,9 @@ name: dup
   runGit(checkout, ['remote', 'add', 'origin', 'git@github.com:smorinlabs/fixture-harness.git']);
 
   const headSha = runGit(checkout, ['rev-parse', 'HEAD']).trim();
-
   if (!/^[0-9a-f]{40}$/.test(headSha)) {
     throw new Error(`Invalid HEAD SHA: ${headSha}`);
   }
-
-  // Create project directory — a REAL git repo
-  await mkdir(project);
-  await writeFile(join(project, 'README.md'), '# project fixture\n');
 
   runGit(project, ['init', '-q', '-b', 'main']);
   runGit(project, [
@@ -191,10 +163,76 @@ name: dup
     'fixture: project',
   ]);
 
-  const projectReal = await realpath(project);
+  return { base, headSha };
+};
 
-  // Create env with overridden homeDir
-  const defaultEnv = await defaultRuntimePorts();
+const fleetTemplates = new Map<string, Promise<FixtureFleetTemplate>>();
+const createdFleetTemplateDirs = new Set<string>();
+let fleetExitHookRegistered = false;
+
+const registerFleetTemplateCleanup = (dir: string): void => {
+  createdFleetTemplateDirs.add(dir);
+  if (!fleetExitHookRegistered) {
+    fleetExitHookRegistered = true;
+    process.on('exit', () => {
+      for (const path of createdFleetTemplateDirs) {
+        try {
+          rmSync(path, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup on process exit.
+        }
+      }
+    });
+  }
+};
+
+const getFixtureFleetTemplate = (): Promise<FixtureFleetTemplate> => {
+  const dir = tmpdir();
+  let cached = fleetTemplates.get(dir);
+  if (cached === undefined) {
+    cached = (async () => {
+      const templateBase = await mkdtemp(join(dir, 'skillsmith-fleet-template-'));
+      registerFleetTemplateCleanup(templateBase);
+      try {
+        return await populateFixtureFleetTemplate(templateBase);
+      } catch (error) {
+        fleetTemplates.delete(dir);
+        createdFleetTemplateDirs.delete(templateBase);
+        await rm(templateBase, { recursive: true, force: true }).catch(() => undefined);
+        throw error;
+      }
+    })();
+    fleetTemplates.set(dir, cached);
+  }
+  return cached;
+};
+
+const materializeFixtureFleet = async (
+  base: string,
+  template: FixtureFleetTemplate,
+): Promise<FixtureFleet> => {
+  await cp(template.base, base, { recursive: true, verbatimSymlinks: true });
+
+  const home = join(base, 'home');
+  const data = join(base, 'data');
+  const checkout = join(base, 'checkout');
+  const alphaSrc = join(checkout, 'plugins', 'fh', 'skills', 'alpha');
+  const betaSrc = join(checkout, 'plugins', 'fh', 'skills', 'beta');
+  const gammaSrc = join(base, 'loose', 'gamma');
+  const project = join(base, 'project');
+
+  await Promise.all([
+    symlink(resolve(alphaSrc), join(home, '.claude', 'skills', 'alpha')),
+    symlink(
+      join(checkout, 'plugins', 'fh', 'skills', 'deleted'),
+      join(home, '.claude', 'skills', 'dangler'),
+    ),
+    symlink(resolve(betaSrc), join(home, '.agents', 'skills', 'beta')),
+    symlink(resolve(alphaSrc), join(home, '.codex', 'skills', 'legacy-only')),
+    symlink(resolve(gammaSrc), join(home, '.codex', 'skills', 'gamma')),
+  ]);
+
+  const [projectReal, defaultEnv] = await Promise.all([realpath(project), defaultRuntimePorts()]);
   const env: RuntimePorts = {
     ...defaultEnv,
     homeDir: home,
@@ -205,7 +243,7 @@ name: dup
     },
   };
 
-  const fleet: FixtureFleet = {
+  return {
     base,
     home,
     data,
@@ -213,7 +251,7 @@ name: dup
     alphaSrc,
     betaSrc,
     gammaSrc,
-    headSha,
+    headSha: template.headSha,
     env,
     envVars: { SKILLSMITH_HOME: data },
     configuration: resolveRuntimeConfiguration({ SKILLSMITH_HOME: data }),
@@ -225,12 +263,14 @@ name: dup
     project,
     projectReal,
   };
-
-  return fleet;
 };
 
-export const buildFixtureFleet = async (): Promise<FixtureFleet> =>
-  buildInTemporaryRoot('skillsmith-fleet-', populateFixtureFleet);
+export const buildFixtureFleet = async (): Promise<FixtureFleet> => {
+  const template = await getFixtureFleetTemplate();
+  return buildInTemporaryRoot('skillsmith-fleet-', (base) =>
+    materializeFixtureFleet(base, template),
+  );
+};
 
 export const destroyFixtureFleet = async (f: FixtureFleet): Promise<void> => {
   await rm(f.base, { recursive: true, force: true });
