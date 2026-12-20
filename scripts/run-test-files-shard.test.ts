@@ -128,11 +128,12 @@ describe('selectShardFiles', () => {
 });
 
 describe('parseShardArguments', () => {
-  test('parses index, total, out-dir, and list-only', () => {
+  test('parses index, total, out-dir, concurrency, and list-only', () => {
     expect(parseShardArguments(['--shard-index=2', '--shard-total=4'])).toEqual({
       shardIndex: 2,
       shardTotal: 4,
       outDir: null,
+      concurrency: null,
       listOnly: false,
     });
     expect(
@@ -140,9 +141,16 @@ describe('parseShardArguments', () => {
         '--shard-index=1',
         '--shard-total=4',
         '--out-dir=/tmp/x',
+        '--concurrency=4',
         '--list-only',
       ]),
-    ).toEqual({ shardIndex: 1, shardTotal: 4, outDir: '/tmp/x', listOnly: true });
+    ).toEqual({
+      shardIndex: 1,
+      shardTotal: 4,
+      outDir: '/tmp/x',
+      concurrency: 4,
+      listOnly: true,
+    });
   });
 
   test('rejects missing, malformed, repeated, out-of-range, and unknown arguments', () => {
@@ -154,6 +162,9 @@ describe('parseShardArguments', () => {
       ['--shard-index=5', '--shard-total=4'],
       ['--shard-index=1', '--shard-index=2', '--shard-total=4'],
       ['--shard-index=1', '--shard-total=4', '--out-dir='],
+      ['--shard-index=1', '--shard-total=4', '--concurrency=0'],
+      ['--shard-index=1', '--shard-total=4', '--concurrency=abc'],
+      ['--shard-index=1', '--shard-total=4', '--concurrency=2', '--concurrency=4'],
     ]) {
       expect(() => parseShardArguments(argv)).toThrow();
     }

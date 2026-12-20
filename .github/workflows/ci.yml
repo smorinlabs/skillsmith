@@ -24,6 +24,13 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.2
+      - name: Cache Bun packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-cache-${{ runner.os }}-${{ runner.arch }}-
       - name: Install dependencies without lifecycle scripts
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Lint with Biome (same command as just check)
@@ -42,6 +49,13 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.2
+      - name: Cache Bun packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-cache-${{ runner.os }}-${{ runner.arch }}-
       - name: Install dependencies without lifecycle scripts
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Typecheck (same command as just check)
@@ -64,14 +78,38 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
         with:
           just-version: 1.50.0
+      - name: Cache Bun packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-cache-${{ runner.os }}-${{ runner.arch }}-
       - name: Install dependencies without lifecycle scripts
         run: bun install --frozen-lockfile --ignore-scripts
+      - name: Cache exact actionlint and credential scanners
+        id: scanner_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/skillsmith-tools
+          key: skillsmith-scanners-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-actionlint.sh', 'scripts/install-gitleaks.sh', 'scripts/install-trufflehog.sh') }}
+      - name: Restore cached scanner path
+        if: steps.scanner_cache.outputs.cache-hit == 'true'
+        run: echo "$RUNNER_TEMP/skillsmith-tools" >> "$GITHUB_PATH"
       - name: Install exact actionlint and credential scanners
+        if: steps.scanner_cache.outputs.cache-hit != 'true'
         run: |
           tool_bin="$RUNNER_TEMP/skillsmith-tools"
-          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-actionlint.sh
-          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-gitleaks.sh
-          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-trufflehog.sh
+          mkdir -p "$tool_bin"
+          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-actionlint.sh &
+          pid_actionlint=$!
+          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-gitleaks.sh &
+          pid_gitleaks=$!
+          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-trufflehog.sh &
+          pid_trufflehog=$!
+          wait "$pid_actionlint"
+          wait "$pid_gitleaks"
+          wait "$pid_trufflehog"
           echo "$tool_bin" >> "$GITHUB_PATH"
       - name: Secret scan (same command as just check)
         run: just secrets
@@ -96,14 +134,38 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
         with:
           just-version: 1.50.0
+      - name: Cache Bun packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-cache-${{ runner.os }}-${{ runner.arch }}-
       - name: Install dependencies without lifecycle scripts
         run: bun install --frozen-lockfile --ignore-scripts
+      - name: Cache exact actionlint and credential scanners
+        id: scanner_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/skillsmith-tools
+          key: skillsmith-scanners-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-actionlint.sh', 'scripts/install-gitleaks.sh', 'scripts/install-trufflehog.sh') }}
+      - name: Restore cached scanner path
+        if: steps.scanner_cache.outputs.cache-hit == 'true'
+        run: echo "$RUNNER_TEMP/skillsmith-tools" >> "$GITHUB_PATH"
       - name: Install exact actionlint and credential scanners
+        if: steps.scanner_cache.outputs.cache-hit != 'true'
         run: |
           tool_bin="$RUNNER_TEMP/skillsmith-tools"
-          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-actionlint.sh
-          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-gitleaks.sh
-          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-trufflehog.sh
+          mkdir -p "$tool_bin"
+          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-actionlint.sh &
+          pid_actionlint=$!
+          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-gitleaks.sh &
+          pid_gitleaks=$!
+          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-trufflehog.sh &
+          pid_trufflehog=$!
+          wait "$pid_actionlint"
+          wait "$pid_gitleaks"
+          wait "$pid_trufflehog"
           echo "$tool_bin" >> "$GITHUB_PATH"
       - name: Set up Node for pinned release-test npm
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
@@ -254,20 +316,53 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.2
+      - name: Cache Bun packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-cache-${{ runner.os }}-${{ runner.arch }}-
       - name: Install dependencies without lifecycle scripts
         run: bun install --frozen-lockfile --ignore-scripts
+      - name: Cache shard tools
+        id: shard_tools_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/skillsmith-tools
+            ${{ runner.temp }}/skillsmith-ordinary-agent-tools/prefix
+            ${{ runner.temp }}/skillsmith-ordinary-npm-12.0.1
+          key: skillsmith-shard-tools-${{ runner.os }}-${{ runner.arch }}-node24-npm12.0.1-${{ hashFiles('.github/ci-agent-tools.json', 'scripts/install-ci-agent-tools.ts', 'scripts/install-actionlint.sh', 'scripts/install-gitleaks.sh', 'scripts/install-trufflehog.sh') }}
       - name: Install exact actionlint and credential scanners
+        if: steps.shard_tools_cache.outputs.cache-hit != 'true'
         run: |
           tool_bin="$RUNNER_TEMP/skillsmith-tools"
-          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-actionlint.sh
-          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-gitleaks.sh
-          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-trufflehog.sh
+          mkdir -p "$tool_bin"
+          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-actionlint.sh &
+          pid_actionlint=$!
+          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-gitleaks.sh &
+          pid_gitleaks=$!
+          SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-trufflehog.sh &
+          pid_trufflehog=$!
+          wait "$pid_actionlint"
+          wait "$pid_gitleaks"
+          wait "$pid_trufflehog"
           echo "$tool_bin" >> "$GITHUB_PATH"
       - name: Set up Node for pinned release-test npm
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6
         with:
           node-version: '24'
+      - name: Restore cached shard tool paths
+        if: steps.shard_tools_cache.outputs.cache-hit == 'true'
+        run: |
+          echo "$RUNNER_TEMP/skillsmith-tools" >> "$GITHUB_PATH"
+          agent_root="$RUNNER_TEMP/skillsmith-ordinary-agent-tools"
+          echo "ORDINARY_AGENT_PREFIX=$agent_root/prefix" >> "$GITHUB_ENV"
+          echo "$agent_root/prefix/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/skillsmith-ordinary-npm-12.0.1/bin" >> "$GITHUB_PATH"
       - name: Install exact ordinary agent tools
+        if: steps.shard_tools_cache.outputs.cache-hit != 'true'
         run: |
           agent_root="$RUNNER_TEMP/skillsmith-ordinary-agent-tools"
           bun scripts/install-ci-agent-tools.ts --root "$agent_root"
@@ -285,6 +380,7 @@ jobs:
             timeout --signal=TERM --kill-after=5s 30s "$actual" --version
           done
       - name: Install pinned release-test npm in owned prefix
+        if: steps.shard_tools_cache.outputs.cache-hit != 'true'
         run: |
           npm_prefix="$RUNNER_TEMP/skillsmith-ordinary-npm-12.0.1"
           npm install --global --prefix "$npm_prefix" --engine-strict --ignore-scripts --no-audit --no-fund npm@12.0.1
@@ -349,7 +445,7 @@ jobs:
       - name: Run test shard
         env:
           SKILLSMITH_REQUIRE_GORELEASER: '1'
-        run: bun scripts/run-test-files-shard.ts --shard-index=${{ matrix.shard }} --shard-total=6 --out-dir="$RUNNER_TEMP/test-shard-${{ matrix.shard }}"
+        run: bun scripts/run-test-files-shard.ts --shard-index=${{ matrix.shard }} --shard-total=6 --concurrency=4 --out-dir="$RUNNER_TEMP/test-shard-${{ matrix.shard }}"
       - name: Retain shard evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4
@@ -465,6 +561,13 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.2
+      - name: Cache Bun packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-cache-${{ runner.os }}-${{ runner.arch }}-
       - name: Install dependencies without lifecycle scripts
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Host-native build and smoke
@@ -487,6 +590,13 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.2
+      - name: Cache Bun packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-cache-${{ runner.os }}-${{ runner.arch }}-
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Lint PR title
         env:
@@ -514,6 +624,13 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6
         with:
           node-version: '24'
+      - name: Cache Bun packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-cache-${{ runner.os }}-${{ runner.arch }}-
       - name: Install dependencies without lifecycle scripts
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Prepare owned reports

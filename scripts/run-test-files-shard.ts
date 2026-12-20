@@ -1,15 +1,20 @@
 #!/usr/bin/env bun
 
 /**
- * Sharded variant of the serial test-file terminal runner.
+ * Sharded variant of the isolated test-file terminal runner.
  *
  * Contract (same as run-test-files-serial.ts):
  * - Every assigned test file runs in its own fresh `bun test` process with the
  *   same flags (`--timeout=60000 --max-concurrency=1 --no-orphans --retry=0`,
- *   JUnit reporter). No in-process reuse, no intra-shard parallelism.
+ *   JUnit reporter) and its own isolated TMPDIR subdirectory. No in-process reuse.
+ * - Up to `--concurrency=<N>` independent test-file processes may execute in
+ *   parallel within a shard (scheduled longest-weight-first), while JUnit file
+ *   names (`junit-NNNN.xml`) and `shard-receipt.json` `files[]` entries remain
+ *   indexed in deterministic manifest order.
  * - Per-file JUnit evidence is parsed with the same parser and the per-file
  *   pinned-capability skip expectation (PINNED_CAPABILITY_SKIPS) is enforced per file.
- * - The first failing file stops the shard, like the serial runner.
+ * - On the first failing file no further files are started, in-flight files
+ *   drain cleanly, and the shard writes a failed receipt.
  * - The global guarantees (full-manifest coverage exactly once,
  *   EXPECTED_ALLOWED_SKIP_FILES, EXPECTED_ALLOWED_SKIPS totals) are NOT
  *   enforceable inside one shard, so each shard writes a machine-readable
@@ -18,23 +23,25 @@
  *   manifest.
  *
  * Shard assignment: greedy longest-first bin packing over the per-file weights
- * in scripts/test-shard-weights.json (seconds measured by the serial CI
- * terminal; unknown files get `defaultSeconds`). Ties break by path and then by
- * lowest shard index, so assignment is deterministic, needs no shared state
- * between jobs, and degenerates to round-robin when all weights are equal.
- * Each shard runs its files in manifest (sorted-path) order.
+ * in scripts/test-shard-weights.json (seconds measured by CI terminal receipts;
+ * unknown files get `defaultSeconds`). Ties break by path and then by lowest
+ * shard index, so assignment is deterministic, needs no shared state between
+ * jobs, and degenerates to round-robin when all weights are equal.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { availableParallelism, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   PINNED_CAPABILITY_SKIPS,
   buildBunTestCommand,
   captureRepositoryIdentity,
+  childTestEnvironment,
+  createRunRoot,
   discoverTestFiles,
   finalizeSuccessfulRun,
   manifestDigest,
+  orderFilesLongestFirst,
   parseJUnitSummary,
   requireCleanRepository,
   requireMinimumBunVersion,
@@ -79,7 +86,7 @@ function fail(message: string): never {
 }
 
 function usage(): string {
-  return 'usage: run-test-files-shard.ts --shard-index=<1-based> --shard-total=<N> [--out-dir=<path>] [--list-only]';
+  return 'usage: run-test-files-shard.ts --shard-index=<1-based> --shard-total=<N> [--out-dir=<path>] [--concurrency=<M>] [--list-only]';
 }
 
 export function junitFileName(position: number): string {
@@ -149,11 +156,13 @@ export function parseShardArguments(argv: string[]): {
   shardIndex: number;
   shardTotal: number;
   outDir: string | null;
+  concurrency: number | null;
   listOnly: boolean;
 } {
   let shardIndex: number | null = null;
   let shardTotal: number | null = null;
   let outDir: string | null = null;
+  let concurrency: number | null = null;
   let listOnly = false;
   for (const argument of argv) {
     if (argument.startsWith('--shard-index=') && shardIndex === null) {
@@ -163,6 +172,8 @@ export function parseShardArguments(argv: string[]): {
     } else if (argument.startsWith('--out-dir=') && outDir === null) {
       outDir = argument.slice('--out-dir='.length);
       if (outDir === '') fail(`${usage()}\n--out-dir must not be empty`);
+    } else if (argument.startsWith('--concurrency=') && concurrency === null) {
+      concurrency = positiveInteger('--concurrency', argument.slice('--concurrency='.length));
     } else if (argument === '--list-only' && !listOnly) {
       listOnly = true;
     } else {
@@ -171,14 +182,21 @@ export function parseShardArguments(argv: string[]): {
   }
   if (shardIndex === null || shardTotal === null) fail(usage());
   if (shardIndex > shardTotal) fail(`invalid shard index ${shardIndex} for ${shardTotal} shards`);
-  return { shardIndex, shardTotal, outDir, listOnly };
+  return { shardIndex, shardTotal, outDir, concurrency, listOnly };
 }
 
 export async function main(): Promise<void> {
   if (process.env.SKILLSMITH_E2E !== undefined) {
     fail('sharded test-file runner refuses SKILLSMITH_E2E');
   }
-  const { shardIndex, shardTotal, outDir, listOnly } = parseShardArguments(process.argv.slice(2));
+  const {
+    shardIndex,
+    shardTotal,
+    outDir,
+    concurrency: requestedConcurrency,
+    listOnly,
+  } = parseShardArguments(process.argv.slice(2));
+  const concurrency = requestedConcurrency ?? Math.max(1, Math.min(4, availableParallelism()));
 
   requireMinimumBunVersion(Bun.version);
   requireCleanRepository(repositoryRoot);
@@ -186,12 +204,13 @@ export async function main(): Promise<void> {
   const testFiles = discoverTestFiles(repositoryRoot);
   validateTerminalManifest(testFiles, PINNED_CAPABILITY_SKIPS);
   const digest = manifestDigest(testFiles);
-  const assigned = selectShardFiles(testFiles, shardIndex, shardTotal, loadShardWeights());
+  const weights = loadShardWeights();
+  const assigned = selectShardFiles(testFiles, shardIndex, shardTotal, weights);
   if (assigned.length === 0) fail(`shard ${shardIndex}/${shardTotal} was assigned zero files`);
 
   console.log(
     `sharded test-file manifest: shard ${shardIndex}/${shardTotal}; ` +
-      `${assigned.length}/${testFiles.length} files; sha256=${digest}; bun=${Bun.version}`,
+      `${assigned.length}/${testFiles.length} files; concurrency=${concurrency}; sha256=${digest}; bun=${Bun.version}`,
   );
   if (listOnly) {
     for (const file of assigned) console.log(file);
@@ -203,10 +222,8 @@ export async function main(): Promise<void> {
     outDir === null ? mkdtempSync(join(temporaryBase, 'skillsmith-test-shard-')) : resolve(outDir);
   const junitRoot = join(outputRoot, 'junit');
   mkdirSync(junitRoot, { recursive: true });
-  const runRoot = mkdtempSync(join(temporaryBase, 'skillsmith-shard-run-'));
-  const gitEnvironment = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')),
-  );
+  const runRoot = createRunRoot(temporaryBase);
+  const gitEnvironment = childTestEnvironment(process.env);
 
   const receipt: ShardReceipt = {
     schemaVersion: SHARD_RECEIPT_SCHEMA_VERSION,
@@ -228,53 +245,110 @@ export async function main(): Promise<void> {
   const shardStarted = performance.now();
 
   const errors: unknown[] = [];
-  try {
-    for (const [position, file] of assigned.entries()) {
+  const schedule = orderFilesLongestFirst(assigned, weights.seconds);
+  const summaries: (ShardFileSummary | undefined)[] = new Array(assigned.length);
+  let cursor = 0;
+  let completed = 0;
+  let stopped = false;
+
+  const runWorker = async (): Promise<void> => {
+    while (!stopped) {
+      const slot = cursor;
+      cursor += 1;
+      const position = schedule[slot];
+      if (position === undefined) return;
+      const file = assigned[position] as string;
       const junitFile = junitFileName(position);
       const reportPath = join(junitRoot, junitFile);
+      const fileTmp = join(runRoot, `tmp-${String(position + 1).padStart(4, '0')}`);
+      mkdirSync(fileTmp, { recursive: true });
       const command = buildBunTestCommand(file, reportPath);
-      console.log(`[${position + 1}/${assigned.length}] ${file}`);
       const started = performance.now();
-      const child = Bun.spawn(command, {
-        cwd: repositoryRoot,
-        env: { ...gitEnvironment, TMPDIR: runRoot },
-        stderr: 'inherit',
-        stdout: 'inherit',
-      });
-      const exitCode = await child.exited;
+      let exitCode: number;
+      let stdout = '';
+      let stderr = '';
+      if (concurrency === 1) {
+        console.log(`[${position + 1}/${assigned.length}] ${file}`);
+        const child = Bun.spawn(command, {
+          cwd: repositoryRoot,
+          env: { ...gitEnvironment, TMPDIR: fileTmp },
+          stderr: 'inherit',
+          stdout: 'inherit',
+        });
+        exitCode = await child.exited;
+      } else {
+        const child = Bun.spawn(command, {
+          cwd: repositoryRoot,
+          env: { ...gitEnvironment, TMPDIR: fileTmp },
+          stderr: 'pipe',
+          stdout: 'pipe',
+        });
+        [exitCode, stdout, stderr] = await Promise.all([
+          child.exited,
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ]);
+      }
       const durationMs = Math.round(performance.now() - started);
+      rmSync(fileTmp, { force: true, recursive: true });
       receipt.executed += 1;
-      if (exitCode !== 0) {
-        fail(
-          `${file} exited ${exitCode} after ${position + 1}/${assigned.length} files (shard ${shardIndex}/${shardTotal})`,
+      completed += 1;
+      if (concurrency > 1) {
+        const elapsed = (durationMs / 1000).toFixed(1);
+        if (exitCode !== 0) {
+          console.error(`[${completed}/${assigned.length}] FAIL ${file} (${elapsed}s)`);
+          if (stdout.trim()) process.stdout.write(stdout);
+          if (stderr.trim()) process.stderr.write(stderr);
+        } else {
+          console.log(`[${completed}/${assigned.length}] PASS ${file} (${elapsed}s)`);
+        }
+      }
+      try {
+        if (exitCode !== 0) {
+          fail(
+            `${file} exited ${exitCode} after ${receipt.executed}/${assigned.length} files (shard ${shardIndex}/${shardTotal})`,
+          );
+        }
+        const summary = parseJUnitSummary(
+          existsSync(reportPath) ? readFileSync(reportPath, 'utf8') : '',
+          file,
         );
+        if (summary.failures !== 0) {
+          fail(`${file} reported ${summary.failures} JUnit failures after exit 0`);
+        }
+        const expectedSkips = PINNED_CAPABILITY_SKIPS.get(file) ?? 0;
+        if (summary.skipped !== expectedSkips) {
+          fail(`${file} reported ${summary.skipped} skipped tests; expected ${expectedSkips}`);
+        }
+        summaries[position] = {
+          file,
+          junitFile,
+          exitCode,
+          tests: summary.tests,
+          skipped: summary.skipped,
+          assertions: summary.assertions,
+          durationMs,
+        };
+        receipt.passed += 1;
+        receipt.skipped += summary.skipped;
+        receipt.tests += summary.tests;
+        receipt.assertions += summary.assertions;
+      } catch (error) {
+        stopped = true;
+        errors.push(error);
+        return;
       }
-      const summary = parseJUnitSummary(
-        existsSync(reportPath) ? readFileSync(reportPath, 'utf8') : '',
-        file,
-      );
-      if (summary.failures !== 0) {
-        fail(`${file} reported ${summary.failures} JUnit failures after exit 0`);
-      }
-      const expectedSkips = PINNED_CAPABILITY_SKIPS.get(file) ?? 0;
-      if (summary.skipped !== expectedSkips) {
-        fail(`${file} reported ${summary.skipped} skipped tests; expected ${expectedSkips}`);
-      }
-      receipt.files.push({
-        file,
-        junitFile,
-        exitCode,
-        tests: summary.tests,
-        skipped: summary.skipped,
-        assertions: summary.assertions,
-        durationMs,
-      });
-      receipt.passed += 1;
-      receipt.skipped += summary.skipped;
-      receipt.tests += summary.tests;
-      receipt.assertions += summary.assertions;
     }
-    if (receipt.passed !== assigned.length) {
+  };
+
+  try {
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, assigned.length) }, () => runWorker()),
+    );
+    for (const summary of summaries) {
+      if (summary !== undefined) receipt.files.push(summary);
+    }
+    if (errors.length === 0 && receipt.passed !== assigned.length) {
       fail(`shard ${shardIndex}/${shardTotal} passed ${receipt.passed}/${assigned.length} files`);
     }
   } catch (error) {

@@ -35,10 +35,13 @@ import {
   finalizeSuccessfulRun,
   manifestDigest,
   nativeCompileEnabled,
+  orderFilesLongestFirst,
   parseJUnitSummary,
   requireCleanRepository,
   requireMinimumBunVersion,
   resolveAllowedSkips,
+  resolveTestConcurrency,
+  runFilesBounded,
   runFilesSerially,
   straceLaneEnabled,
   validateTerminalManifest,
@@ -828,5 +831,68 @@ describe('serial test-file terminal runner', () => {
       'requires a clean repository',
     );
     expect(() => rmSync(runRoot)).toThrow();
+  });
+
+  test('resolves bounded concurrency and orders heaviest files first with deterministic ties', () => {
+    expect(resolveTestConcurrency(null, 6)).toBe(6);
+    expect(resolveTestConcurrency('', 6)).toBe(6);
+    expect(resolveTestConcurrency('4', 6)).toBe(4);
+    for (const bad of ['0', '-2', 'abc', '2.5']) {
+      expect(() => resolveTestConcurrency(bad, 6)).toThrow(
+        'SKILLSMITH_TEST_CONCURRENCY must be a positive integer',
+      );
+    }
+
+    const files = ['a.test.ts', 'b.test.ts', 'c.test.ts', 'd.test.ts'];
+    const weights = new Map([
+      ['b.test.ts', 50],
+      ['d.test.ts', 50],
+      ['c.test.ts', 10],
+    ]);
+    expect(orderFilesLongestFirst(files, weights)).toEqual([1, 3, 2, 0]);
+  });
+
+  test('runFilesBounded preserves full-manifest, skip-allowlist, and fail-closed guarantees', async () => {
+    const allowed = resolveAllowedSkips(closedGates);
+    const files = terminalFiles('alpha.test.ts', 'beta.test.ts', 'gamma.test.ts');
+    const started: string[] = [];
+    let inFlight = 0;
+    let peakInFlight = 0;
+
+    const receipt = await runFilesBounded(
+      files,
+      async (file) => {
+        started.push(file);
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        await Bun.sleep(5);
+        inFlight -= 1;
+        const skipped = allowed.get(file) ?? 0;
+        return { exitCode: 0, junit: junit(file, Math.max(1, skipped), skipped) };
+      },
+      allowed,
+      { concurrency: 4, weights: new Map([['gamma.test.ts', 99]]) },
+    );
+
+    expect(started[0]).toBe('gamma.test.ts');
+    expect(peakInFlight).toBeGreaterThan(1);
+    expect(peakInFlight).toBeLessThanOrEqual(4);
+    expect(receipt.discovered).toBe(files.length);
+    expect(receipt.executed).toBe(files.length);
+    expect(receipt.passed).toBe(files.length);
+    expect(receipt.duplicates).toBe(0);
+    expect(receipt.skipped).toBe([...allowed.values()].reduce((sum, count) => sum + count, 0));
+
+    await expect(
+      runFilesBounded(
+        files,
+        async (file) => {
+          const skipped = file === 'alpha.test.ts' ? 1 : (allowed.get(file) ?? 0);
+          return { exitCode: 0, junit: junit(file, Math.max(1, skipped), skipped) };
+        },
+        allowed,
+        { concurrency: 4 },
+      ),
+    ).rejects.toThrow('alpha.test.ts reported 1 skipped tests; expected 0');
   });
 });
