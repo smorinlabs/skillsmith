@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CLI_ENTRYPOINT } from '../../../../packages/cli/tests/fixtures/cli.ts';
 import { createDetectionIsolation } from '../../../../packages/cli/tests/fixtures/detection.ts';
+import { defaultInstallDeps, runInstall } from '../../../../packages/core/src/acquire/run.ts';
 import { hashManifestSemantics } from '../../../../packages/core/src/artifacts/hash.ts';
 import {
   type PortableLockV1,
@@ -12,11 +13,15 @@ import {
   normalizeManifestDocument,
   readManifestSource,
 } from '../../../../packages/core/src/artifacts/manifest.ts';
+import { createTestNodeArtifactCoordinatorPorts } from '../../../../packages/core/src/artifacts/node-coordinator.ts';
 import {
   hashSourceContentV1,
   projectSourceContent,
 } from '../../../../packages/core/src/artifacts/source-content.ts';
+import { resolveRuntimeConfiguration } from '../../../../packages/core/src/config/runtime.ts';
 import { defaultRuntimePorts } from '../../../../packages/core/src/ports/default.ts';
+import { type BinaryProcessPort, createGitPort } from '../../../../packages/core/src/ports/git.ts';
+import type { ProcessPort, RuntimePorts } from '../../../../packages/core/src/ports/types.ts';
 import type { RemoteFixture } from '../../../../packages/core/tests/fixtures/acquire/remote.ts';
 import {
   buildRemoteFixture,
@@ -276,10 +281,11 @@ export const createUpdateFleet = async (
         { globalConfigPath: join(home, '.gitconfig') },
       ),
     );
-    const { preload: detectionPreload } = await createDetectionIsolation(root, env, [
+    const { preload: detectionPreload, blockedPaths } = await createDetectionIsolation(root, env, [
       'claude',
       'codex',
     ]);
+    const blockedSet = new Set(blockedPaths);
     const bootstraps: readonly Readonly<{
       source: string;
       tools: readonly ('claude-code' | 'codex')[];
@@ -289,35 +295,69 @@ export const createUpdateFleet = async (
         ? [{ source: fixedSource, tools: ['codex'] as const }]
         : []),
     ];
+    const [basePorts, artifactCoordinator] = await Promise.all([
+      defaultRuntimePorts(),
+      createTestNodeArtifactCoordinatorPorts(join(root, 'artifact-coordination')),
+    ]);
+    const definedEnv = Object.fromEntries(
+      Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+    );
+    const seedExec: ProcessPort['exec'] = (command, args, opts = {}) =>
+      basePorts.exec(command, args, { ...opts, env: { ...definedEnv, ...opts.env } });
+    const seedProcessPort: ProcessPort = {
+      exec: seedExec,
+      runVersion: async (binaryPath, args, signal) => {
+        try {
+          const product = await seedExec(binaryPath, args, {
+            timeoutMs: 2_000,
+            ...(signal === undefined ? {} : { signal }),
+          });
+          return product.code === 0 && !product.timedOut
+            ? product.stdout.trim().split('\n')[0]?.trim() || 'unknown'
+            : 'unknown';
+        } catch {
+          return 'unknown';
+        }
+      },
+    };
+    const seedBinaryPort: BinaryProcessPort = {
+      exec: async (command, args, opts = {}) => {
+        const product = await seedExec(command, args, opts);
+        return { ...product, stdout: new TextEncoder().encode(product.stdout) };
+      },
+    };
+    const seedPorts: RuntimePorts = {
+      ...basePorts,
+      ...seedProcessPort,
+      fileExists: async (path) => (blockedSet.has(path) ? false : basePorts.fileExists(path)),
+      homeDir: home,
+      executableSearchPath: [bin],
+      xdg: { config, data, cache },
+      git: createGitPort(seedProcessPort, seedBinaryPort),
+    };
+    const seedConfiguration = resolveRuntimeConfiguration(env);
     for (const seed of bootstraps) {
-      const bootstrap = Bun.spawn(
-        [
-          process.execPath,
-          '--preload',
-          detectionPreload,
-          '--preload',
-          TEST_COORDINATION_PRELOAD,
-          CLI_ENTRYPOINT,
-          'install',
-          seed.source,
-          '--ref',
-          remote.multiHead,
-          ...seed.tools.flatMap((tool) => ['--tool', tool]),
-          '--project',
-          '--direct',
-          '--no-save',
-          '--json',
-        ],
-        { cwd, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
+      const seeded = await runInstall(
+        seedPorts,
+        {
+          sources: [seed.source],
+          ref: remote.multiHead,
+          tools: [...seed.tools],
+          scope: 'project',
+          direct: true,
+          noSave: true,
+          cwd,
+          configuration: seedConfiguration,
+        },
+        {
+          ...defaultInstallDeps,
+          transport: remote.transport,
+          artifactCoordinator,
+        },
       );
-      const [bootstrapExit, bootstrapStdout, bootstrapStderr] = await Promise.all([
-        bootstrap.exited,
-        new Response(bootstrap.stdout).text(),
-        new Response(bootstrap.stderr).text(),
-      ]);
-      if (bootstrapExit !== 0) {
+      if (!seeded.ok || seeded.value.summary.failed > 0 || seeded.value.summary.refused > 0) {
         throw new Error(
-          `cannot seed managed update placements: ${bootstrapStderr}${bootstrapStdout}`,
+          `cannot seed managed update placements: ${JSON.stringify(seeded.ok ? { summary: seeded.value.summary, results: seeded.value.results } : seeded.error)}`,
         );
       }
     }

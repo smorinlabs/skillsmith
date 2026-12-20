@@ -1,8 +1,16 @@
 #!/usr/bin/env bun
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statfsSync } from 'node:fs';
-import { devNull, tmpdir } from 'node:os';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statfsSync,
+} from 'node:fs';
+import { availableParallelism, devNull, tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { isAtLeastVersion } from './tool-versions';
 
@@ -381,6 +389,137 @@ export async function runFilesSerially(
   };
 }
 
+export function resolveTestConcurrency(
+  raw: string | null | undefined = process.env.SKILLSMITH_TEST_CONCURRENCY ?? null,
+  fallback = Math.max(1, Math.min(6, availableParallelism())),
+): number {
+  if (raw === null || raw === undefined || raw === '') return fallback;
+  if (!/^[1-9]\d*$/.test(raw)) {
+    fail(`SKILLSMITH_TEST_CONCURRENCY must be a positive integer: ${raw}`);
+  }
+  return Number.parseInt(raw, 10);
+}
+
+export function loadOptionalSchedulingWeights(
+  path = join(import.meta.dir, 'test-shard-weights.json'),
+): ReadonlyMap<string, number> {
+  if (!existsSync(path)) return new Map();
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as {
+      seconds?: Record<string, unknown>;
+    };
+    const weights = new Map<string, number>();
+    if (raw.seconds && typeof raw.seconds === 'object') {
+      for (const [file, value] of Object.entries(raw.seconds)) {
+        if (typeof value === 'number' && Number.isInteger(value) && value > 0) {
+          weights.set(file, value);
+        }
+      }
+    }
+    return weights;
+  } catch {
+    return new Map();
+  }
+}
+
+export function orderFilesLongestFirst(
+  files: readonly string[],
+  weights: ReadonlyMap<string, number>,
+): number[] {
+  const weight = (index: number): number => weights.get(files[index] ?? '') ?? 1;
+  return Array.from({ length: files.length }, (_, index) => index).toSorted(
+    (left, right) => weight(right) - weight(left) || left - right,
+  );
+}
+
+export async function runFilesBounded(
+  files: readonly string[],
+  runFile: (file: string, index: number, total: number) => Promise<SerialFileOutcome>,
+  allowedSkips: ReadonlyMap<string, number> = resolveAllowedSkips(),
+  options: Readonly<{
+    concurrency?: number;
+    weights?: ReadonlyMap<string, number>;
+  }> = {},
+): Promise<SerialReceipt> {
+  const concurrency = options.concurrency ?? 1;
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    fail(`invalid test runner concurrency: ${concurrency}`);
+  }
+  if (concurrency === 1 && (options.weights === undefined || options.weights.size === 0)) {
+    return runFilesSerially(files, runFile, allowedSkips);
+  }
+  if (files.length === 0) fail('cannot run an empty test-file manifest');
+  const duplicate = files.find((file, index) => files.indexOf(file) !== index);
+  if (duplicate) fail(`duplicate test file ${duplicate}`);
+  const expectedTotalSkips = validateTerminalManifest(files, allowedSkips);
+  const schedule = orderFilesLongestFirst(files, options.weights ?? new Map());
+  const seen = new Set<string>();
+  let assertions = 0;
+  let executed = 0;
+  let passed = 0;
+  let skipped = 0;
+  let tests = 0;
+  let cursor = 0;
+  let firstError: unknown = null;
+
+  const worker = async (): Promise<void> => {
+    while (firstError === null) {
+      const slot = cursor;
+      cursor += 1;
+      const index = schedule[slot];
+      if (index === undefined) return;
+      const file = files[index] as string;
+      seen.add(file);
+      executed += 1;
+      try {
+        const outcome = await runFile(file, index, files.length);
+        if (outcome.exitCode !== 0) {
+          throw new Error(
+            `${file} exited ${outcome.exitCode} after ${executed}/${files.length} files`,
+          );
+        }
+        const summary = parseJUnitSummary(outcome.junit, file);
+        if (summary.failures !== 0) {
+          throw new Error(`${file} reported ${summary.failures} JUnit failures after exit 0`);
+        }
+        const expectedSkips = allowedSkips.get(file) ?? 0;
+        if (summary.skipped !== expectedSkips) {
+          throw new Error(
+            `${file} reported ${summary.skipped} skipped tests; expected ${expectedSkips}`,
+          );
+        }
+        assertions += summary.assertions;
+        passed += 1;
+        skipped += summary.skipped;
+        tests += summary.tests;
+      } catch (error) {
+        if (firstError === null) firstError = error;
+        return;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, () => worker()));
+
+  if (firstError !== null) throw firstError;
+
+  if (skipped !== expectedTotalSkips) {
+    fail(
+      `serial test-file receipt totals ${skipped} skipped tests; expected ${expectedTotalSkips}`,
+    );
+  }
+
+  return {
+    assertions,
+    discovered: files.length,
+    duplicates: files.length - seen.size,
+    executed,
+    passed,
+    skipped,
+    tests,
+  };
+}
+
 export function requireMinimumBunVersion(actualVersion: string): void {
   if (!isAtLeastVersion(actualVersion, MINIMUM_BUN_VERSION)) {
     fail(
@@ -490,38 +629,74 @@ export async function main(): Promise<void> {
   const testFiles = discoverTestFiles(repositoryRoot);
   const digest = manifestDigest(testFiles);
   const allowedSkips = resolveAllowedSkips();
+  const concurrency = resolveTestConcurrency();
+  const schedulingWeights = loadOptionalSchedulingWeights();
   const temporaryBase = resolve(process.env.TMPDIR ?? tmpdir());
   const runRoot = createRunRoot(temporaryBase);
 
   console.log(
-    `serial test-file manifest: ${testFiles.length} files; sha256=${digest}; bun=${Bun.version}`,
+    `serial test-file manifest: ${testFiles.length} files; concurrency=${concurrency}; sha256=${digest}; bun=${Bun.version}`,
   );
   console.log(
     `serial test-file env-gated skips: ${ENV_STRACE_SKIP_FILE}=${allowedSkips.get(ENV_STRACE_SKIP_FILE)} ${ENV_NATIVE_SKIP_FILE}=${allowedSkips.get(ENV_NATIVE_SKIP_FILE)} ${ENV_EWP_SKIP_FILE}=${allowedSkips.get(ENV_EWP_SKIP_FILE)} ${ENV_GORELEASER_SKIP_FILE}=${allowedSkips.get(ENV_GORELEASER_SKIP_FILE)}`,
   );
 
   let receipt: SerialReceipt | undefined;
+  let completed = 0;
   const errors: unknown[] = [];
   try {
-    receipt = await runFilesSerially(
+    receipt = await runFilesBounded(
       testFiles,
       async (file, index, total) => {
-        const reportPath = join(runRoot, `junit-${String(index + 1).padStart(4, '0')}.xml`);
+        const tag = String(index + 1).padStart(4, '0');
+        const reportPath = join(runRoot, `junit-${tag}.xml`);
+        const fileTmp = join(runRoot, `tmp-${tag}`);
+        mkdirSync(fileTmp, { recursive: true });
         const command = buildBunTestCommand(file, reportPath);
-        console.log(`[${index + 1}/${total}] ${file}`);
+        const started = performance.now();
+        if (concurrency === 1) {
+          console.log(`[${index + 1}/${total}] ${file}`);
+          const child = Bun.spawn(command, {
+            cwd: repositoryRoot,
+            env: { ...gitEnvironment, TMPDIR: fileTmp },
+            stderr: 'inherit',
+            stdout: 'inherit',
+          });
+          const exitCode = await child.exited;
+          rmSync(fileTmp, { force: true, recursive: true });
+          return {
+            exitCode,
+            junit: existsSync(reportPath) ? readFileSync(reportPath, 'utf8') : '',
+          };
+        }
         const child = Bun.spawn(command, {
           cwd: repositoryRoot,
-          env: { ...gitEnvironment, TMPDIR: runRoot },
-          stderr: 'inherit',
-          stdout: 'inherit',
+          env: { ...gitEnvironment, TMPDIR: fileTmp },
+          stderr: 'pipe',
+          stdout: 'pipe',
         });
-        const exitCode = await child.exited;
+        const [exitCode, stdout, stderr] = await Promise.all([
+          child.exited,
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ]);
+        const elapsed = ((performance.now() - started) / 1000).toFixed(1);
+        completed += 1;
+        rmSync(fileTmp, { force: true, recursive: true });
+        if (exitCode !== 0) {
+          console.error(`[${completed}/${total}] FAIL ${file} (${elapsed}s)`);
+          if (stdout.trim()) process.stdout.write(stdout);
+          if (stderr.trim()) process.stderr.write(stderr);
+        } else {
+          console.log(`[${completed}/${total}] PASS ${file} (${elapsed}s)`);
+        }
         return {
           exitCode,
           junit: existsSync(reportPath) ? readFileSync(reportPath, 'utf8') : '',
         };
       },
       allowedSkips,
+      { concurrency, weights: schedulingWeights },
     );
   } catch (error) {
     errors.push(error);

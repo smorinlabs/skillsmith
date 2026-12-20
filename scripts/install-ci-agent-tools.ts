@@ -253,6 +253,7 @@ export const install = async (args: string[]): Promise<void> => {
   const processes: ProcessReceipt[] = [];
   const packages: PackageReceipt[] = [];
   const runtimes: Record<string, unknown> = { node, bootstrapNpm: npm, bun, git };
+  let nextProcessId = 0;
   let failure: unknown;
   let lockAfter: string | null = null;
   const run = async (
@@ -262,7 +263,7 @@ export const install = async (args: string[]): Promise<void> => {
     deadlineMs: number,
   ) => {
     const began = Date.now();
-    const stem = join(root, 'logs', `${processes.length + 1}-${label}`);
+    const stem = join(root, 'logs', `${++nextProcessId}-${label}`);
     const startChild = () =>
       spawn(argv[0] as string, argv.slice(1), {
         cwd: root,
@@ -453,79 +454,89 @@ export const install = async (args: string[]): Promise<void> => {
       ...bun,
       version: (await run('bun-version', [bun.realPath, '--version'], env, 30_000)).stdout.trim(),
     };
-    await run(
-      'bootstrap-npm',
-      [
-        node.realPath,
-        npm.realPath,
-        'install',
-        '--global',
-        '--prefix',
-        join(root, 'bootstrap'),
-        '--cache',
-        join(root, 'cache'),
-        '--registry=https://registry.npmjs.org/',
-        '--no-audit',
-        '--no-fund',
-        '--ignore-scripts',
-        'npm@12.0.1',
-      ],
-      env,
-      120_000,
-    );
-    const npmJs = join(root, 'bootstrap/lib/node_modules/npm/bin/npm-cli.js');
-    if (!within(join(root, 'bootstrap'), await realpath(npmJs)))
-      throw new Error('bootstrapped npm escaped its owned root');
-    const pinnedVersion = (
-      await run('pinned-npm-version', [node.realPath, npmJs, '--version'], env, 30_000)
-    ).stdout.trim();
-    if (pinnedVersion !== '12.0.1')
-      throw new Error(`unexpected pinned npm version: ${pinnedVersion}`);
-    runtimes.pinnedNpm = {
-      path: npmJs,
-      sha256: sha256(await readFile(npmJs)),
-      version: pinnedVersion,
+    const nativeTools = manifest.tools.filter((candidate) => candidate.provider === 'native');
+    const downloadNativeTools = async () =>
+      Promise.all(
+        nativeTools.map(async (tool) => {
+          const artifact = tool.artifacts?.[hostPlatform];
+          if (!artifact) throw new Error(`no native ${tool.id} artifact for ${hostPlatform}`);
+          const response = await fetch(artifact.url, { signal: AbortSignal.timeout(900_000) });
+          if (!response.ok)
+            throw new Error(`native ${tool.id} download failed: HTTP ${response.status}`);
+          const payload = new Uint8Array(await response.arrayBuffer());
+          if (payload.byteLength !== artifact.bytes)
+            throw new Error(
+              `native ${tool.id} size mismatch: observed ${payload.byteLength}, pinned ${artifact.bytes}`,
+            );
+          if (sha256(payload) !== artifact.sha256)
+            throw new Error(`native ${tool.id} checksum mismatch`);
+          return { tool, artifact, payload };
+        }),
+      );
+    const installNpmTools = async () => {
+      await run(
+        'bootstrap-npm',
+        [
+          node.realPath,
+          npm.realPath,
+          'install',
+          '--global',
+          '--prefix',
+          join(root, 'bootstrap'),
+          '--cache',
+          join(root, 'cache'),
+          '--registry=https://registry.npmjs.org/',
+          '--no-audit',
+          '--no-fund',
+          '--ignore-scripts',
+          'npm@12.0.1',
+        ],
+        env,
+        120_000,
+      );
+      const npmJs = join(root, 'bootstrap/lib/node_modules/npm/bin/npm-cli.js');
+      if (!within(join(root, 'bootstrap'), await realpath(npmJs)))
+        throw new Error('bootstrapped npm escaped its owned root');
+      const pinnedVersion = (
+        await run('pinned-npm-version', [node.realPath, npmJs, '--version'], env, 30_000)
+      ).stdout.trim();
+      if (pinnedVersion !== '12.0.1')
+        throw new Error(`unexpected pinned npm version: ${pinnedVersion}`);
+      runtimes.pinnedNpm = {
+        path: npmJs,
+        sha256: sha256(await readFile(npmJs)),
+        version: pinnedVersion,
+      };
+      await unlink(join(root, 'bin/npm'));
+      await symlink(npmJs, join(root, 'bin/npm'));
+      await run(
+        'agent-install',
+        [
+          node.realPath,
+          npmJs,
+          'install',
+          '--global',
+          '--prefix',
+          prefix,
+          '--cache',
+          join(root, 'cache'),
+          '--registry=https://registry.npmjs.org/',
+          '--no-audit',
+          '--no-fund',
+          '--include=optional',
+          '--ignore-scripts=false',
+          '--allow-scripts=@anthropic-ai/claude-code,@kilocode/cli,opencode-ai',
+          ...manifest.tools
+            .filter((tool) => (tool.provider ?? 'npm') === 'npm')
+            .map((tool) => `${tool.package}@${tool.version}`),
+        ],
+        env,
+        900_000,
+      );
     };
-    await unlink(join(root, 'bin/npm'));
-    await symlink(npmJs, join(root, 'bin/npm'));
-    await run(
-      'agent-install',
-      [
-        node.realPath,
-        npmJs,
-        'install',
-        '--global',
-        '--prefix',
-        prefix,
-        '--cache',
-        join(root, 'cache'),
-        '--registry=https://registry.npmjs.org/',
-        '--no-audit',
-        '--no-fund',
-        '--include=optional',
-        '--ignore-scripts=false',
-        '--allow-scripts=@anthropic-ai/claude-code,@kilocode/cli,opencode-ai',
-        ...manifest.tools
-          .filter((tool) => (tool.provider ?? 'npm') === 'npm')
-          .map((tool) => `${tool.package}@${tool.version}`),
-      ],
-      env,
-      900_000,
-    );
+    const [, downloadedNative] = await Promise.all([installNpmTools(), downloadNativeTools()]);
     await mkdir(join(prefix, 'bin'), { recursive: true });
-    for (const tool of manifest.tools.filter((candidate) => candidate.provider === 'native')) {
-      const artifact = tool.artifacts?.[hostPlatform];
-      if (!artifact) throw new Error(`no native ${tool.id} artifact for ${hostPlatform}`);
-      const response = await fetch(artifact.url, { signal: AbortSignal.timeout(900_000) });
-      if (!response.ok)
-        throw new Error(`native ${tool.id} download failed: HTTP ${response.status}`);
-      const payload = new Uint8Array(await response.arrayBuffer());
-      if (payload.byteLength !== artifact.bytes)
-        throw new Error(
-          `native ${tool.id} size mismatch: observed ${payload.byteLength}, pinned ${artifact.bytes}`,
-        );
-      if (sha256(payload) !== artifact.sha256)
-        throw new Error(`native ${tool.id} checksum mismatch`);
+    for (const { tool, artifact, payload } of downloadedNative) {
       if (artifact.archive === 'tar.gz' && artifact.archiveMember) {
         const archivePath = join(root, 'tmp', `${tool.id}.tar.gz`);
         const extractDir = join(root, 'tmp', `${tool.id}-extract`);
@@ -579,20 +590,59 @@ export const install = async (args: string[]): Promise<void> => {
     };
     for (const tool of manifest.tools)
       await symlink(join(prefix, 'bin', tool.binary), join(root, 'bin', tool.binary));
-    for (const tool of manifest.tools) {
-      if (tool.provider === 'native') {
-        const artifact = tool.artifacts?.[hostPlatform];
-        if (!artifact) throw new Error(`no native ${tool.id} artifact for ${hostPlatform}`);
+    const probedPackages = await Promise.all(
+      manifest.tools.map(async (tool): Promise<PackageReceipt> => {
+        if (tool.provider === 'native') {
+          const artifact = tool.artifacts?.[hostPlatform];
+          if (!artifact) throw new Error(`no native ${tool.id} artifact for ${hostPlatform}`);
+          const binding = await executable(join(prefix, 'bin', tool.binary));
+          if (!within(prefix, binding.realPath))
+            throw new Error(`executable escapes prefix: ${tool.id}`);
+          const expectedBinarySha256 = artifact.binarySha256 ?? artifact.sha256;
+          if (binding.sha256 !== expectedBinarySha256)
+            throw new Error(`native executable checksum mismatch: ${tool.id}`);
+          const version = await run(
+            `${tool.binary}-version`,
+            [join(root, 'bin', tool.binary), '--version'],
+            { ...versionEnv, ...(tool.id === 'muse' ? { MUSE_NO_AUTO_UPDATE: '1' } : {}) },
+            30_000,
+          );
+          if (
+            !new RegExp(
+              `(?:^|[^0-9A-Za-z.])${tool.version.replaceAll('.', '\\.')}($|[^0-9A-Za-z.])`,
+            ).test(version.stdout)
+          )
+            throw new Error(`wrong direct version: ${tool.id}`);
+          const firstLine = version.stdout.trim().split(/\r?\n/)[0];
+          if (!firstLine) throw new Error(`empty direct version: ${tool.id}`);
+          return {
+            ...tool,
+            bindingPath: binding.path,
+            realPath: binding.realPath,
+            sha256: binding.sha256,
+            artifactUrl: artifact.url,
+            artifactSha256: artifact.sha256,
+            artifactBytes: artifact.bytes,
+            artifactPlatform: hostPlatform,
+            versionStdout: version.stdout,
+            versionStderr: version.stderr,
+            versionFirstLine: firstLine,
+          };
+        }
+        const packageJsonPath = join(prefix, 'lib/node_modules', tool.package, 'package.json');
+        if (!within(prefix, await realpath(packageJsonPath)))
+          throw new Error(`package metadata escapes prefix: ${tool.id}`);
+        const bytes = await readFile(packageJsonPath);
+        const metadata = JSON.parse(bytes.toString()) as { name: string; version: string };
+        if (metadata.name !== tool.package || metadata.version !== tool.version)
+          throw new Error(`package metadata mismatch: ${tool.id}`);
         const binding = await executable(join(prefix, 'bin', tool.binary));
         if (!within(prefix, binding.realPath))
           throw new Error(`executable escapes prefix: ${tool.id}`);
-        const expectedBinarySha256 = artifact.binarySha256 ?? artifact.sha256;
-        if (binding.sha256 !== expectedBinarySha256)
-          throw new Error(`native executable checksum mismatch: ${tool.id}`);
         const version = await run(
           `${tool.binary}-version`,
           [join(root, 'bin', tool.binary), '--version'],
-          { ...versionEnv, ...(tool.id === 'muse' ? { MUSE_NO_AUTO_UPDATE: '1' } : {}) },
+          versionEnv,
           30_000,
         );
         if (
@@ -603,57 +653,20 @@ export const install = async (args: string[]): Promise<void> => {
           throw new Error(`wrong direct version: ${tool.id}`);
         const firstLine = version.stdout.trim().split(/\r?\n/)[0];
         if (!firstLine) throw new Error(`empty direct version: ${tool.id}`);
-        packages.push({
+        return {
           ...tool,
+          packageJsonPath,
+          packageJsonSha256: sha256(bytes),
           bindingPath: binding.path,
           realPath: binding.realPath,
           sha256: binding.sha256,
-          artifactUrl: artifact.url,
-          artifactSha256: artifact.sha256,
-          artifactBytes: artifact.bytes,
-          artifactPlatform: hostPlatform,
           versionStdout: version.stdout,
           versionStderr: version.stderr,
           versionFirstLine: firstLine,
-        });
-        continue;
-      }
-      const packageJsonPath = join(prefix, 'lib/node_modules', tool.package, 'package.json');
-      if (!within(prefix, await realpath(packageJsonPath)))
-        throw new Error(`package metadata escapes prefix: ${tool.id}`);
-      const bytes = await readFile(packageJsonPath);
-      const metadata = JSON.parse(bytes.toString()) as { name: string; version: string };
-      if (metadata.name !== tool.package || metadata.version !== tool.version)
-        throw new Error(`package metadata mismatch: ${tool.id}`);
-      const binding = await executable(join(prefix, 'bin', tool.binary));
-      if (!within(prefix, binding.realPath))
-        throw new Error(`executable escapes prefix: ${tool.id}`);
-      const version = await run(
-        `${tool.binary}-version`,
-        [join(root, 'bin', tool.binary), '--version'],
-        versionEnv,
-        30_000,
-      );
-      if (
-        !new RegExp(
-          `(?:^|[^0-9A-Za-z.])${tool.version.replaceAll('.', '\\.')}($|[^0-9A-Za-z.])`,
-        ).test(version.stdout)
-      )
-        throw new Error(`wrong direct version: ${tool.id}`);
-      const firstLine = version.stdout.trim().split(/\r?\n/)[0];
-      if (!firstLine) throw new Error(`empty direct version: ${tool.id}`);
-      packages.push({
-        ...tool,
-        packageJsonPath,
-        packageJsonSha256: sha256(bytes),
-        bindingPath: binding.path,
-        realPath: binding.realPath,
-        sha256: binding.sha256,
-        versionStdout: version.stdout,
-        versionStderr: version.stderr,
-        versionFirstLine: firstLine,
-      });
-    }
+        };
+      }),
+    );
+    packages.push(...probedPackages);
   } catch (error) {
     failure = error;
   }

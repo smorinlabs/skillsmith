@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import { FLIP_TOOLS } from '../agents/registry.ts';
@@ -921,90 +922,129 @@ export const toLedgerV1Dto = (model: LedgerModel): Result<LedgerV1Dto, ArtifactC
 };
 
 const duplicateJsonMember = (sourceText: string): boolean => {
+  const length = sourceText.length;
   let cursor = 0;
   let duplicate = false;
   const whitespace = (): void => {
-    while (/\s/u.test(sourceText[cursor] ?? '')) cursor += 1;
+    while (cursor < length) {
+      const code = sourceText.charCodeAt(cursor);
+      if (code === 32 || code === 10 || code === 13 || code === 9) {
+        cursor += 1;
+      } else if (
+        (code > 127 || code === 11 || code === 12) &&
+        /\s/u.test(sourceText[cursor] ?? '')
+      ) {
+        cursor += 1;
+      } else {
+        break;
+      }
+    }
   };
-  const stringToken = (): string => {
+  const stringToken = (decodeKey: boolean): string => {
     const start = cursor;
     cursor += 1;
-    while (cursor < sourceText.length) {
-      const character = sourceText[cursor];
-      if (character === '\\') cursor += 2;
-      else if (character === '"') {
+    let escaped = false;
+    while (cursor < length) {
+      const code = sourceText.charCodeAt(cursor);
+      if (code === 92) {
+        escaped = true;
+        cursor += 2;
+      } else if (code === 34) {
         cursor += 1;
-        return JSON.parse(sourceText.slice(start, cursor)) as string;
-      } else cursor += 1;
+        if (!decodeKey) return '';
+        return escaped
+          ? (JSON.parse(sourceText.slice(start, cursor)) as string)
+          : sourceText.slice(start + 1, cursor - 1);
+      } else {
+        cursor += 1;
+      }
     }
     throw new Error('unterminated string');
   };
   const value = (): void => {
     whitespace();
-    const character = sourceText[cursor];
-    if (character === '{') {
+    if (cursor >= length) throw new Error('missing value');
+    const code = sourceText.charCodeAt(cursor);
+    if (code === 123) {
       cursor += 1;
       whitespace();
       const keys = new Set<string>();
-      if (sourceText[cursor] === '}') {
+      if (cursor < length && sourceText.charCodeAt(cursor) === 125) {
         cursor += 1;
         return;
       }
-      while (cursor < sourceText.length) {
+      while (cursor < length) {
         whitespace();
-        if (sourceText[cursor] !== '"') throw new Error('invalid object key');
-        const key = stringToken();
+        if (sourceText.charCodeAt(cursor) !== 34) throw new Error('invalid object key');
+        const key = stringToken(true);
         if (keys.has(key)) duplicate = true;
         keys.add(key);
         whitespace();
-        if (sourceText[cursor] !== ':') throw new Error('missing colon');
+        if (sourceText.charCodeAt(cursor) !== 58) throw new Error('missing colon');
         cursor += 1;
         value();
         whitespace();
-        if (sourceText[cursor] === '}') {
+        const next = sourceText.charCodeAt(cursor);
+        if (next === 125) {
           cursor += 1;
           return;
         }
-        if (sourceText[cursor] !== ',') throw new Error('missing comma');
+        if (next !== 44) throw new Error('missing comma');
         cursor += 1;
       }
       throw new Error('unterminated object');
     }
-    if (character === '[') {
+    if (code === 91) {
       cursor += 1;
       whitespace();
-      if (sourceText[cursor] === ']') {
+      if (cursor < length && sourceText.charCodeAt(cursor) === 93) {
         cursor += 1;
         return;
       }
-      while (cursor < sourceText.length) {
+      while (cursor < length) {
         value();
         whitespace();
-        if (sourceText[cursor] === ']') {
+        const next = sourceText.charCodeAt(cursor);
+        if (next === 93) {
           cursor += 1;
           return;
         }
-        if (sourceText[cursor] !== ',') throw new Error('missing comma');
+        if (next !== 44) throw new Error('missing comma');
         cursor += 1;
       }
       throw new Error('unterminated array');
     }
-    if (character === '"') {
-      stringToken();
+    if (code === 34) {
+      stringToken(false);
       return;
     }
     const start = cursor;
-    while (cursor < sourceText.length && !/[\s,}\]]/u.test(sourceText[cursor] ?? '')) cursor += 1;
+    while (cursor < length) {
+      const c = sourceText.charCodeAt(cursor);
+      if (
+        c === 32 ||
+        c === 10 ||
+        c === 13 ||
+        c === 9 ||
+        c === 44 ||
+        c === 125 ||
+        c === 93 ||
+        ((c > 127 || c === 11 || c === 12) && /\s/u.test(sourceText[cursor] ?? ''))
+      ) {
+        break;
+      }
+      cursor += 1;
+    }
     if (start === cursor) throw new Error('missing value');
   };
   value();
   whitespace();
-  if (cursor !== sourceText.length) throw new Error('trailing input');
+  if (cursor !== length) throw new Error('trailing input');
   return duplicate;
 };
 
 const bytesEqual = (left: Uint8Array, right: Uint8Array): boolean =>
-  left.byteLength === right.byteLength && left.every((value, index) => value === right[index]);
+  left.byteLength === right.byteLength && Buffer.compare(left, right) === 0;
 const parseJsonBytes = (
   bytes: Uint8Array,
   requestedVersion: 1 | 2,
@@ -1146,7 +1186,8 @@ export const ledgerV2Codec: ArtifactCodec<'ledger', 2, LedgerV2Dto, LedgerModel>
   },
   encode(model: LedgerModel) {
     const dto = toLedgerV2Dto(model);
-    return dto.ok ? canonicalJsonBytes('ledger', dto.value, 2, true, LEDGER_TRAVERSAL_LIMITS) : dto;
+    if (!dto.ok) return dto;
+    return ok(new TextEncoder().encode(`${JSON.stringify(dto.value, null, 2)}\n`));
   },
 });
 
@@ -1159,23 +1200,24 @@ const hashResource = (input: string | Uint8Array): ArtifactDigest => {
 export const ledgerByteRevision = (bytes: Uint8Array): ArtifactDigest =>
   hashResource(new Uint8Array(bytes));
 
+export const ledgerSemanticRevisionFromValidatedModel = (model: LedgerModel): ArtifactDigest => {
+  const projection = {
+    updatedAt: model.updatedAt,
+    skills: model.skills,
+    projects: model.projects,
+    projectRegistrations: model.projectRegistrations,
+    transactions: model.transactions,
+    history: model.history,
+  };
+  return hashResource(`ledger-semantic-v1\0${JSON.stringify(projection, null, 2)}`);
+};
+
 export const ledgerSemanticRevision = (
   model: LedgerModel,
 ): Result<ArtifactDigest, ArtifactCodecError> => {
   const dto = toLedgerV2Dto(model);
   if (!dto.ok) return dto;
-  const projection = {
-    updatedAt: dto.value.updatedAt,
-    skills: dto.value.skills,
-    projects: dto.value.projects,
-    projectRegistrations: dto.value.projectRegistrations,
-    transactions: dto.value.transactions,
-    history: dto.value.history,
-  };
-  if (hasSensitiveArtifactContent(projection, LEDGER_TRAVERSAL_LIMITS)) {
-    return err(codecError('sensitive-content', [], 2));
-  }
-  return ok(hashResource(`ledger-semantic-v1\0${JSON.stringify(projection, null, 2)}`));
+  return ok(ledgerSemanticRevisionFromValidatedModel(dto.value));
 };
 
 const legacyJournalIdentities = (

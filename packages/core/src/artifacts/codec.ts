@@ -153,34 +153,15 @@ const ownExactByteView = (
     }
     const buffer = Reflect.apply(typedArrayBufferGetter, input, []) as ArrayBufferLike;
     const byteLength = Reflect.apply(typedArrayByteLengthGetter, input, []) as number;
-    const keys = Reflect.ownKeys(input);
     if (
       !utilTypes.isArrayBuffer(buffer) ||
       utilTypes.isSharedArrayBuffer(buffer) ||
       Object.getPrototypeOf(buffer) !== ArrayBuffer.prototype ||
       !Number.isSafeInteger(byteLength) ||
       byteLength < 0 ||
-      keys.length !== byteLength ||
-      keys.some((key, index) => typeof key !== 'string' || key !== String(index))
+      Reflect.ownKeys(input).length !== byteLength
     ) {
       return err(artifactCodecError(artifactId, requestedVersion, 'malformed'));
-    }
-    const descriptors = Object.getOwnPropertyDescriptors(input);
-    for (let index = 0; index < byteLength; index += 1) {
-      const descriptor = descriptors[String(index)];
-      if (
-        descriptor === undefined ||
-        !('value' in descriptor) ||
-        typeof descriptor.value !== 'number' ||
-        !Number.isInteger(descriptor.value) ||
-        descriptor.value < 0 ||
-        descriptor.value > 255 ||
-        descriptor.writable !== true ||
-        descriptor.enumerable !== true ||
-        descriptor.configurable !== true
-      ) {
-        return err(artifactCodecError(artifactId, requestedVersion, 'malformed'));
-      }
     }
     const owned = new Uint8Array(byteLength);
     Reflect.apply(copyUint8Array, owned, [input]);
@@ -317,10 +298,13 @@ const ownPlainData = (
   let nodes = 0;
   const maxNodes = boundedMaxNodes(limits);
   const ancestors = new WeakSet<object>();
+  const path: (string | number)[] = [];
 
-  const visit = (value: unknown, path: readonly (string | number)[], depth: number): unknown => {
+  const failAt = () => Object.freeze({ path: boundedOwnPath(path) });
+
+  const visit = (value: unknown, depth: number): unknown => {
     nodes += 1;
-    if (nodes > maxNodes || depth > MAX_DEPTH) throw Object.freeze({ path: boundedOwnPath(path) });
+    if (nodes > maxNodes || depth > MAX_DEPTH) throw failAt();
     if (
       value === null ||
       typeof value === 'string' ||
@@ -330,17 +314,17 @@ const ownPlainData = (
       return value;
     }
     if (typeof value !== 'object' || utilTypes.isProxy(value)) {
-      throw Object.freeze({ path: boundedOwnPath(path) });
+      throw failAt();
     }
-    if (ancestors.has(value)) throw Object.freeze({ path: boundedOwnPath(path) });
+    if (ancestors.has(value)) throw failAt();
 
     const proto = Object.getPrototypeOf(value);
     if (Array.isArray(value)) {
-      if (proto !== Array.prototype) throw Object.freeze({ path: boundedOwnPath(path) });
+      if (proto !== Array.prototype) throw failAt();
       const descriptors = Object.getOwnPropertyDescriptors(value);
       const length = Object.getOwnPropertyDescriptor(value, 'length');
       if (!length || !('value' in length) || length.value !== value.length) {
-        throw Object.freeze({ path: boundedOwnPath(path) });
+        throw failAt();
       }
       const keys = Reflect.ownKeys(descriptors);
       if (
@@ -349,51 +333,55 @@ const ownPlainData = (
             typeof key !== 'string' || (key !== 'length' && !/^(?:0|[1-9][0-9]*)$/u.test(key)),
         )
       ) {
-        throw Object.freeze({ path: boundedOwnPath(path) });
+        throw failAt();
       }
       ancestors.add(value);
-      const output: unknown[] = [];
+      const output: unknown[] = new Array(value.length);
       for (let index = 0; index < value.length; index += 1) {
         const descriptor = descriptors[String(index)];
+        path.push(index);
         if (!descriptor || descriptor.enumerable !== true || !('value' in descriptor)) {
           ancestors.delete(value);
-          throw Object.freeze({ path: boundedOwnPath([...path, index]) });
+          throw failAt();
         }
-        output.push(visit(descriptor.value, [...path, index], depth + 1));
+        output[index] = visit(descriptor.value, depth + 1);
+        path.pop();
       }
       ancestors.delete(value);
       return Object.freeze(output);
     }
 
     if (proto !== Object.prototype && proto !== null) {
-      throw Object.freeze({ path: boundedOwnPath(path) });
+      throw failAt();
     }
     const descriptors = Object.getOwnPropertyDescriptors(value);
     const keys = Reflect.ownKeys(descriptors);
     if (keys.some((key) => typeof key !== 'string')) {
-      throw Object.freeze({ path: boundedOwnPath(path) });
+      throw failAt();
     }
     ancestors.add(value);
     const output: Record<string, unknown> = {};
     for (const key of keys as string[]) {
       const descriptor = descriptors[key];
+      path.push(key);
       if (!descriptor || descriptor.enumerable !== true || !('value' in descriptor)) {
         ancestors.delete(value);
-        throw Object.freeze({ path: boundedOwnPath([...path, key]) });
+        throw failAt();
       }
       Object.defineProperty(output, key, {
-        value: visit(descriptor.value, [...path, key], depth + 1),
+        value: visit(descriptor.value, depth + 1),
         enumerable: true,
         writable: true,
         configurable: true,
       });
+      path.pop();
     }
     ancestors.delete(value);
     return Object.freeze(output);
   };
 
   try {
-    return ok(visit(input, [], 0));
+    return ok(visit(input, 0));
   } catch (failure) {
     const path =
       typeof failure === 'object' &&
@@ -422,14 +410,8 @@ export const deepOwnFreeze = <T>(
 
 export const validatePlainData = deepOwnFreeze;
 
-/** Fail-closed sensitive scan over already-safe or hostile unknown data. */
-export const hasSensitiveArtifactContent = (
-  input: unknown,
-  limits?: ArtifactTraversalLimits,
-): boolean => {
-  const owned = ownPlainData(input, limits);
-  if (!owned.ok) return true;
-  const pending: unknown[] = [owned.value];
+const scanOwnedSensitiveContent = (root: unknown): boolean => {
+  const pending: unknown[] = [root];
   while (pending.length > 0) {
     const value = pending.pop();
     if (
@@ -450,6 +432,16 @@ export const hasSensitiveArtifactContent = (
   return false;
 };
 
+/** Fail-closed sensitive scan over already-safe or hostile unknown data. */
+export const hasSensitiveArtifactContent = (
+  input: unknown,
+  limits?: ArtifactTraversalLimits,
+): boolean => {
+  const owned = ownPlainData(input, limits);
+  if (!owned.ok) return true;
+  return scanOwnedSensitiveContent(owned.value);
+};
+
 export const unsignedUtf16Compare = (left: string, right: string): number =>
   left < right ? -1 : left > right ? 1 : 0;
 
@@ -463,7 +455,7 @@ export const canonicalJsonBytes = (
 ): Result<Uint8Array, ArtifactCodecError> => {
   const owned = deepOwnFreeze<unknown>(artifactId, input, requestedVersion, limits);
   if (!owned.ok) return owned;
-  if (hasSensitiveArtifactContent(owned.value, limits)) {
+  if (scanOwnedSensitiveContent(owned.value)) {
     return err(artifactCodecError(artifactId, requestedVersion, 'sensitive-content'));
   }
   const source = JSON.stringify(owned.value, null, 2);

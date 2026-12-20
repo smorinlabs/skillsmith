@@ -26,6 +26,7 @@ import {
   fromLedgerV2Dto,
   ledgerByteRevision,
   ledgerSemanticRevision,
+  ledgerSemanticRevisionFromValidatedModel,
   resolveLedgerArtifactCodec,
   toLedgerV2Dto,
 } from './registry.ts';
@@ -382,29 +383,42 @@ const decodeLedgerState = (
   if (sourceVersion !== 1 && sourceVersion !== 2) {
     return err(failure('invalid-state', 'ledger'));
   }
-  const semantic = ledgerSemanticRevision(decoded.value.model);
-  if (!semantic.ok) return err(failure('invalid-state', 'ledger'));
+  const semantic = ledgerSemanticRevisionFromValidatedModel(decoded.value.model);
   return ok({
     state: 'present',
     sourceVersion,
     bytes: new Uint8Array(bytes),
     byteRevision: digestBytes(bytes),
-    semanticRevision: semantic.value,
+    semanticRevision: semantic,
     model: decoded.value.model,
   });
 };
 
-const encodedModel = (
-  model: LedgerModel,
-): Result<Readonly<{ model: LedgerModel; bytes: Uint8Array }>, LedgerWriterError> => {
+type EncodedLedgerModel = Readonly<{
+  model: LedgerModel;
+  bytes: Uint8Array;
+  byteRevision: ArtifactDigest;
+  semanticRevision: ArtifactDigest;
+}>;
+
+const encodedModel = (model: LedgerModel): Result<EncodedLedgerModel, LedgerWriterError> => {
   const dto = toLedgerV2Dto(model);
   if (!dto.ok) return err(failure('invalid-state', 'ledger'));
-  const owned = fromLedgerV2Dto(dto.value);
-  if (!owned.ok) return err(failure('invalid-state', 'ledger'));
-  const bytes = ledgerV2Codec.encode(owned.value);
-  return bytes.ok
-    ? ok({ model: owned.value, bytes: bytes.value })
-    : err(failure('invalid-state', 'ledger'));
+  const ownedModel: LedgerModel = Object.freeze({
+    updatedAt: dto.value.updatedAt,
+    skills: dto.value.skills,
+    projects: dto.value.projects,
+    projectRegistrations: dto.value.projectRegistrations,
+    transactions: dto.value.transactions,
+    history: dto.value.history,
+  });
+  const bytes = encoder.encode(`${JSON.stringify(dto.value, null, 2)}\n`);
+  return ok({
+    model: ownedModel,
+    bytes,
+    byteRevision: digestBytes(bytes),
+    semanticRevision: ledgerSemanticRevisionFromValidatedModel(ownedModel),
+  });
 };
 
 const withPending = (
@@ -1135,6 +1149,32 @@ const makeWriter = async (
       return err(mapNodeError(error, ledgerPath));
     }
   };
+  const replaceEncodedModel = async (
+    encoded: EncodedLedgerModel,
+    expectedByteRevision: ArtifactDigest | null,
+    preRead?: LedgerReadState,
+  ): Promise<Result<LedgerWriteReceipt, LedgerWriterError>> => {
+    const before = preRead === undefined ? await read() : ok(preRead);
+    if (!before.ok) return before;
+    const observed = before.value.state === 'absent' ? null : before.value.byteRevision;
+    if (observed !== expectedByteRevision) return err(failure('stale-state', ledgerPath));
+    if (before.value.state === 'present' && observed === encoded.byteRevision) {
+      return ok({
+        model: encoded.model,
+        byteRevision: observed,
+        semanticRevision: encoded.semanticRevision,
+        changed: false,
+      });
+    }
+    const written = await replaceBytes(encoded.bytes, observed, 'writer');
+    if (!written.ok) return written;
+    return ok({
+      model: encoded.model,
+      byteRevision: encoded.byteRevision,
+      semanticRevision: encoded.semanticRevision,
+      changed: true,
+    });
+  };
   const replaceModel = async (
     request: LedgerReplaceRequest,
   ): Promise<Result<LedgerWriteReceipt, LedgerWriterError>> => {
@@ -1142,30 +1182,7 @@ const makeWriter = async (
     if (!recovered.ok) return recovered;
     const encoded = encodedModel(request.model);
     if (!encoded.ok) return encoded;
-    const before = await read();
-    if (!before.ok) return before;
-    const observed = before.value.state === 'absent' ? null : before.value.byteRevision;
-    if (observed !== request.expectedByteRevision) return err(failure('stale-state', ledgerPath));
-    if (before.value.state === 'present' && observed === digestBytes(encoded.value.bytes)) {
-      const semantic = ledgerSemanticRevision(encoded.value.model);
-      if (!semantic.ok) return err(failure('invalid-state', ledgerPath));
-      return ok({
-        model: encoded.value.model,
-        byteRevision: observed,
-        semanticRevision: semantic.value,
-        changed: false,
-      });
-    }
-    const written = await replaceBytes(encoded.value.bytes, observed, 'writer');
-    if (!written.ok) return written;
-    const semantic = ledgerSemanticRevision(encoded.value.model);
-    if (!semantic.ok) return err(failure('invalid-state', ledgerPath));
-    return ok({
-      model: encoded.value.model,
-      byteRevision: digestBytes(encoded.value.bytes),
-      semanticRevision: semantic.value,
-      changed: true,
-    });
+    return replaceEncodedModel(encoded.value, request.expectedByteRevision);
   };
 
   const historyVictimPath = (model: LedgerModel, transactionId: string | null): string => {
@@ -1201,7 +1218,7 @@ const makeWriter = async (
       }
       if (
         currentSelection.value.cleanupVictim !== null &&
-        digestBytes(requested.value.bytes) !== durable.value.byteRevision
+        requested.value.byteRevision !== durable.value.byteRevision
       ) {
         return err(
           failure(
@@ -1215,7 +1232,11 @@ const makeWriter = async (
       }
     }
 
-    const persisted = await replaceModel(request);
+    const persisted = await replaceEncodedModel(
+      requested.value,
+      request.expectedByteRevision,
+      durable.value,
+    );
     if (!persisted.ok) return persisted;
     let current = persisted.value;
     let changed = current.changed;
@@ -1230,12 +1251,16 @@ const makeWriter = async (
       if (victim === null) {
         const bounded = encodedModel(selection.value);
         if (!bounded.ok) return bounded;
-        if (digestBytes(bounded.value.bytes) === current.byteRevision) {
+        if (bounded.value.byteRevision === current.byteRevision) {
           return ok({ ...current, changed });
         }
-        const rewritten = await replaceModel({
-          model: selection.value,
-          expectedByteRevision: current.byteRevision,
+        const rewritten = await replaceEncodedModel(bounded.value, current.byteRevision, {
+          state: 'present',
+          sourceVersion: 2,
+          bytes: new Uint8Array(),
+          byteRevision: current.byteRevision,
+          semanticRevision: current.semanticRevision,
+          model: current.model,
         });
         if (!rewritten.ok) return rewritten;
         current = rewritten.value;

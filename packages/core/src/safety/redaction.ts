@@ -67,45 +67,56 @@ const safeUrl = (candidateInput: string): string => {
   return `${parsed.protocol}//${user}${parsed.hostname}${pathname}${trailing}`;
 };
 
-const redactRecognizedString = (input: string): string =>
-  input
-    .replace(EMBEDDED_URL, safeUrl)
-    .replace(AUTHORIZATION, (_match, prefix: string) => `${prefix}${REDACTED}`)
-    .replace(AUTH_PAYLOAD, REDACTED)
-    .replace(GITHUB_TOKEN, REDACTED)
-    .replace(OPENAI_TOKEN, REDACTED)
-    .replace(COOKIE_HEADER, (_match, prefix: string) => `${prefix}${REDACTED}`)
-    .replace(
-      ASSIGNMENT,
-      (_match, key: string, delimiter: string) => `${key}${delimiter}${REDACTED}`,
-    );
+const redactRecognizedString = (input: string): string => {
+  let out = input;
+  if (out.includes('://')) out = out.replace(EMBEDDED_URL, safeUrl);
+  const hasDelimiter = out.includes(':') || out.includes('=');
+  if (hasDelimiter) {
+    out = out.replace(AUTHORIZATION, (_match, prefix: string) => `${prefix}${REDACTED}`);
+  }
+  out = out.replace(AUTH_PAYLOAD, REDACTED);
+  if (out.includes('gh')) out = out.replace(GITHUB_TOKEN, REDACTED);
+  if (out.includes('sk-')) out = out.replace(OPENAI_TOKEN, REDACTED);
+  if (hasDelimiter) {
+    out = out
+      .replace(COOKIE_HEADER, (_match, prefix: string) => `${prefix}${REDACTED}`)
+      .replace(
+        ASSIGNMENT,
+        (_match, key: string, delimiter: string) => `${key}${delimiter}${REDACTED}`,
+      );
+  }
+  return out;
+};
 
 /** Redact recognized credential grammar while retaining useful non-secret diagnostics. */
 export const redactSensitiveString = (input: string): string => {
-  // Decode bounded percent-octet layers before scanning so an encoded credential *name* followed
-  // by a literal delimiter (for example `%74oken=...`) cannot split the key from its value. This
-  // is deliberately whole-string: URLs are then reduced by the same authority as plain text.
-  let decoded = input;
-  for (let depth = 0; depth < MAX_PERCENT_DECODE_LAYERS; depth += 1) {
-    const next = decoded.replace(PERCENT_OCTETS, (candidate) => {
-      try {
-        return decodeURIComponent(candidate);
-      } catch {
-        return candidate;
-      }
-    });
-    if (next === decoded) break;
-    decoded = next;
-  }
-  // Each successful layer strictly shortens the string. If valid encodings still remain after the
-  // fixed work budget, fail closed instead of silently re-emitting an arbitrarily nested payload.
-  if (decoded !== input && ANY_PERCENT_OCTET.test(decoded)) return REDACTED;
-  if (decoded !== input) {
-    const decodedRedaction = redactRecognizedString(decoded);
-    if (decodedRedaction !== decoded) return decodedRedaction;
+  if (input.includes('%')) {
+    // Decode bounded percent-octet layers before scanning so an encoded credential *name* followed
+    // by a literal delimiter (for example `%74oken=...`) cannot split the key from its value. This
+    // is deliberately whole-string: URLs are then reduced by the same authority as plain text.
+    let decoded = input;
+    for (let depth = 0; depth < MAX_PERCENT_DECODE_LAYERS; depth += 1) {
+      const next = decoded.replace(PERCENT_OCTETS, (candidate) => {
+        try {
+          return decodeURIComponent(candidate);
+        } catch {
+          return candidate;
+        }
+      });
+      if (next === decoded) break;
+      decoded = next;
+    }
+    // Each successful layer strictly shortens the string. If valid encodings still remain after the
+    // fixed work budget, fail closed instead of silently re-emitting an arbitrarily nested payload.
+    if (decoded !== input && ANY_PERCENT_OCTET.test(decoded)) return REDACTED;
+    if (decoded !== input) {
+      const decodedRedaction = redactRecognizedString(decoded);
+      if (decodedRedaction !== decoded) return decodedRedaction;
+    }
   }
 
   const redacted = redactRecognizedString(input);
+  if (!redacted.includes('%')) return redacted;
   return redacted.replace(ENCODED_RUN, (candidate) => {
     if (!candidate.includes('%')) return candidate;
     let decoded: string;

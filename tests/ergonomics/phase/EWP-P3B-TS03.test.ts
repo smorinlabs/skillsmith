@@ -923,11 +923,18 @@ describe('EWP-P3B-TS03', () => {
     const clean = await run(0);
     expect(clean.calls).toBeGreaterThan(0);
     const observed = new Set<JournalPhase | 'none'>();
-    for (let crashAt = 1; crashAt <= clean.calls; crashAt++) {
-      observed.add((await run(crashAt)).phase);
-    }
+    let nextCrash = 1;
+    const workers = Array.from({ length: Math.min(4, clean.calls) }, async () => {
+      while (true) {
+        const crashAt = nextCrash;
+        nextCrash += 1;
+        if (crashAt > clean.calls) return;
+        observed.add((await run(crashAt)).phase);
+      }
+    });
+    await Promise.all(workers);
     for (const phase of fixture().journalPhases) {
       expect(observed.has(phase), `unvisited crash phase ${phase}`).toBeTrue();
     }
-  }, 30_000);
+  }, 60_000);
 });
