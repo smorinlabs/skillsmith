@@ -1,5 +1,7 @@
-import { describe, expect, test } from 'bun:test';
-import { readFile, readdir } from 'node:fs/promises';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync } from 'node:fs';
+import { readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
@@ -20,6 +22,10 @@ import { listSkills } from '../../../packages/core/src/scan/list-skills.ts';
 import { runVerify } from '../../../packages/core/src/verify/run.ts';
 import type { ToolVerifier } from '../../../packages/core/src/verify/types.ts';
 import { hermeticGitEnv } from '../../../packages/core/tests/fixtures/git-env.ts';
+import {
+  TEST_COORDINATION_PRELOAD,
+  TEST_COORDINATION_ROOT_ENV,
+} from '../../../packages/core/tests/fixtures/test-coordination.ts';
 
 const ROOT = resolve(import.meta.dir, '../../..');
 const OBSERVATION_ROOT = join(ROOT, 'packages/core/src/observation');
@@ -156,23 +162,32 @@ const observationAuthority = async (query: string): Promise<ObservationModule | 
   return loaded;
 };
 
+// HOME and XDG alone do not redirect account-wide artifact coordination. The preload
+// creates private directories before the parallel CLI probes can race on first use.
+const cliRoot = mkdtempSync(join(tmpdir(), 'skillsmith-p1-ts11-'));
+afterAll(() => rm(cliRoot, { recursive: true, force: true }));
+
 const runCli = async (args: readonly string[], env: Record<string, string | undefined> = {}) => {
-  const child = Bun.spawn(['bun', CLI_ENTRYPOINT, ...args], {
-    cwd: ROOT,
-    env: hermeticGitEnv({
-      CI: '1',
-      NO_COLOR: '1',
-      HOME: join(ROOT, 'tests/ergonomics/fixtures/p1-ts11/home'),
-      XDG_CONFIG_HOME: join(ROOT, 'tests/ergonomics/fixtures/p1-ts11/xdg/config'),
-      XDG_DATA_HOME: join(ROOT, 'tests/ergonomics/fixtures/p1-ts11/xdg/data'),
-      XDG_CACHE_HOME: '/tmp/skillsmith-p17-ts11-cache',
-      SKILLSMITH_HOME: join(ROOT, 'tests/ergonomics/fixtures/p1-ts11/skillsmith-home'),
-      CODEX_HOME: join(ROOT, 'tests/ergonomics/fixtures/p1-ts11/codex-home'),
-      ...env,
-    }),
-    stdout: 'pipe',
-    stderr: 'pipe',
-  });
+  const child = Bun.spawn(
+    [process.execPath, '--preload', TEST_COORDINATION_PRELOAD, CLI_ENTRYPOINT, ...args],
+    {
+      cwd: ROOT,
+      env: hermeticGitEnv({
+        CI: '1',
+        NO_COLOR: '1',
+        HOME: join(ROOT, 'tests/ergonomics/fixtures/p1-ts11/home'),
+        XDG_CONFIG_HOME: join(ROOT, 'tests/ergonomics/fixtures/p1-ts11/xdg/config'),
+        XDG_DATA_HOME: join(ROOT, 'tests/ergonomics/fixtures/p1-ts11/xdg/data'),
+        XDG_CACHE_HOME: join(cliRoot, 'cache'),
+        [TEST_COORDINATION_ROOT_ENV]: join(cliRoot, 'coordination'),
+        SKILLSMITH_HOME: join(ROOT, 'tests/ergonomics/fixtures/p1-ts11/skillsmith-home'),
+        CODEX_HOME: join(ROOT, 'tests/ergonomics/fixtures/p1-ts11/codex-home'),
+        ...env,
+      }),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    },
+  );
   const exitCode = await child.exited;
   return {
     exitCode,

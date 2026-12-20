@@ -115,9 +115,25 @@ describe('selectShardFiles', () => {
   test('the committed weights partition the tracked manifest completely and disjointly', () => {
     const weights = loadShardWeights();
     const files = [...weights.seconds.keys(), 'new/unweighted.test.ts'].sort();
-    const shards = [1, 2, 3, 4, 5, 6].map((index) => selectShardFiles(files, index, 6, weights));
+    const indices = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    const shards = indices.map((index) => selectShardFiles(files, index, indices.length, weights));
     expect(shards.flat().toSorted()).toEqual(files);
     for (const shard of shards) expect(shard.length).toBeGreaterThan(0);
+  });
+
+  test('accounts for internal parallelism when assigning files, preserving measured times', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shard-slots-'));
+    temporaryRoots.push(root);
+    const path = join(root, 'weights.json');
+    const input = { defaultSeconds: 1, seconds: { a: 6, b: 5, c: 4, d: 3 } };
+    writeFileSync(path, JSON.stringify({ ...input, shardSlots: { b: 3 } }));
+    const weights = loadShardWeights(path);
+    expect(weights.seconds.get('b')).toBe(5);
+    expect(selectShardFiles(['a', 'b', 'c', 'd'], 1, 2, weights)).toEqual(['b']);
+    for (const shardSlots of [{ b: 0 }, { b: 1.5 }, { b: '2' }, [], null]) {
+      writeFileSync(path, JSON.stringify({ ...input, shardSlots }));
+      expect(() => loadShardWeights(path)).toThrow(/shardSlots/);
+    }
   });
 
   test('rejects out-of-range shard coordinates', () => {
@@ -481,7 +497,10 @@ describe('justfile gate split', () => {
 describe('ci.yml shard evidence contract (#128)', () => {
   type Step = { name?: string; uses?: string; run?: string; with?: Record<string, unknown> };
   type Workflow = {
-    jobs: Record<string, { steps?: Step[]; strategy?: { matrix?: { shard?: number[] } } }>;
+    jobs: Record<
+      string,
+      { name?: string; steps?: Step[]; strategy?: { matrix?: { shard?: number[] } } }
+    >;
   };
   const workflow = Bun.YAML.parse(
     readFileSync(join(import.meta.dir, '..', '.github', 'workflows', 'ci.yml'), 'utf8'),
@@ -516,7 +535,15 @@ describe('ci.yml shard evidence contract (#128)', () => {
 
   test('every matrix shard name matches the aggregate download pattern once rendered', () => {
     const shards = workflow.jobs['test-shard']?.strategy?.matrix?.shard ?? [];
-    expect(shards).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(shards).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(workflow.jobs['test-shard']?.name).toBe(
+      `Test shard (\${{ matrix.shard }}/${shards.length})`,
+    );
+    expect(step('test-shard', 'Run test shard').run?.split(' ')).toContain(
+      `--shard-total=${shards.length}`,
+    );
+    const justfile = readFileSync(join(import.meta.dir, '..', 'justfile'), 'utf8');
+    expect(justfile).toContain(`test-shard index total="${shards.length}":`);
     expect(step('test-shard-aggregate', 'Validate shard union').run).toBe(
       `bun scripts/aggregate-shard-receipts.ts --receipts="$RUNNER_TEMP/shard-evidence" --shard-total=${shards.length}`,
     );
