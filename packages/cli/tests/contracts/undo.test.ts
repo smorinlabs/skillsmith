@@ -18,6 +18,7 @@ import {
   writeUndoLedgerText,
 } from '../../../../tests/ergonomics/fixtures/p5-undo/fleet.ts';
 import {
+  type UpdateFleet,
   createUpdateFleet,
   destroyUpdateFleet,
   runUpdateCli,
@@ -40,6 +41,24 @@ const fleet = async (): Promise<UndoFleet> => {
   const selected = await createUndoFleet();
   openFleets.push(selected);
   return selected;
+};
+
+// Each scenario owns a separate root. Drain every child before afterEach removes the fleets,
+// even when a sibling assertion fails.
+const finishScenarios = async (scenarios: Promise<void>[]): Promise<void> => {
+  const results = await Promise.allSettled(scenarios);
+  for (const result of results) {
+    if (result.status === 'rejected') throw result.reason;
+  }
+};
+
+const withUpdateFleet = async (check: (selected: UpdateFleet) => Promise<void>): Promise<void> => {
+  const selected = await createUpdateFleet();
+  try {
+    await check(selected);
+  } finally {
+    await destroyUpdateFleet(selected);
+  }
 };
 
 const requireUndoBoundary = (): void => {
@@ -141,7 +160,7 @@ describe('undo command contract', () => {
       { family: 'install', seed: seedInstall },
       { family: 'uninstall', seed: seedUninstall },
     ] as const;
-    for (const scenario of cases) {
+    const checkFamily = async (scenario: (typeof cases)[number]) => {
       const selected = await fleet();
       await scenario.seed(selected, { scope: 'project', tool: 'claude-code' });
       const preview = requireUndoReport(
@@ -173,7 +192,8 @@ describe('undo command contract', () => {
         mode: 'execute',
         summary: { succeeded: 1, failed: 0 },
       });
-    }
+    };
+    await finishScenarios(cases.map(checkFamily));
 
     const isolated = await fleet();
     await seedDev(isolated, { scope: 'user', tool: 'claude-code' });
@@ -189,8 +209,7 @@ describe('undo command contract', () => {
 
   test('EWP-CMD-UNDO-TS03 — committed update restores exact lock and live preimages', async () => {
     requireUndoBoundary();
-    const selected = await createUpdateFleet();
-    try {
+    const checkFullUndo = async (selected: UpdateFleet) => {
       const before = await snapshotUpdateState(selected);
       const updated = requireJsonObject(
         await runUpdateCli(selected, ['update', 'factor-scan', '--json']),
@@ -270,12 +289,9 @@ describe('undo command contract', () => {
       ).toMatchObject({ summary: { failed: 0, succeeded: 1 } });
       const restoredPin = await snapshotUpdateState(selected);
       expect({ ...restoredPin, ledger: null }).toEqual({ ...beforePin, ledger: null });
-    } finally {
-      await destroyUpdateFleet(selected);
-    }
+    };
 
-    const subset = await createUpdateFleet();
-    try {
+    const checkPartialUndo = async (subset: UpdateFleet) => {
       const before = await snapshotUpdateState(subset);
       await runUpdateCli(subset, ['update', 'factor-scan', '--json']);
       const afterUpdate = await snapshotUpdateState(subset);
@@ -326,12 +342,9 @@ describe('undo command contract', () => {
       ).toMatchObject({ summary: { failed: 0, succeeded: 1 } });
       const restored = await snapshotUpdateState(subset);
       expect({ ...restored, ledger: null }).toEqual({ ...before, ledger: null });
-    } finally {
-      await destroyUpdateFleet(subset);
-    }
+    };
 
-    const custom = await createUpdateFleet();
-    try {
+    const checkCustomPaths = async (custom: UpdateFleet) => {
       const selectedDirectory = join(custom.root, 'selected-artifacts');
       const customManifest = join(selectedDirectory, 'custom.toml');
       const customLock = join(selectedDirectory, 'custom.lock');
@@ -370,9 +383,8 @@ describe('undo command contract', () => {
       expect((await lstat(customLock)).mode & 0o7777).toBe(0o640);
       const restored = await snapshotUpdateState(custom);
       expect({ ...restored, ledger: null }).toEqual({ ...before, ledger: null });
-    } finally {
-      await destroyUpdateFleet(custom);
-    }
+    };
+    await finishScenarios([checkFullUndo, checkPartialUndo, checkCustomPaths].map(withUpdateFleet));
   });
 
   test('EWP-CMD-UNDO-TS04 — pending wins and stale or unrestorable newest state never falls back', async () => {
