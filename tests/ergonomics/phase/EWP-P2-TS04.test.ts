@@ -48,6 +48,25 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const roots: string[] = [];
 
+// The public type-authority check is an independent tsc process. Start it once at module load so
+// it overlaps the in-process suites; its test below still awaits and asserts the exact result.
+const publicTypeCompilation: Promise<Readonly<{ exitCode: number; output: string }>> =
+  (async () => {
+    const child = Bun.spawn(
+      [join(ROOT, 'node_modules/.bin/tsc'), '-p', join(FIXTURES, 'tsconfig.json'), '--noEmit'],
+      { cwd: ROOT, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
+    );
+    const [exitCode, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    return Object.freeze({ exitCode, output: `${stdout}${stderr}` });
+  })().catch((error: unknown) =>
+    // Surface a launch failure through the owning test's exact exit-code assertion.
+    Object.freeze({ exitCode: -1, output: `tsc launch failed: ${String(error)}` }),
+  );
+
 afterAll(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
@@ -2212,65 +2231,6 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
     await expect(timeout.finished()).rejects.toThrow(/timeout/u);
   }, 5_000);
 
-  test('publishes the closed types, editor, lock constants, and pair authority', async () => {
-    const manifests = manifestFixture();
-    const recovery = recoveryFixture();
-    guardManifestFixture(manifests);
-    guardRecoveryFixture(recovery);
-
-    const compiled = Bun.spawnSync(
-      [join(ROOT, 'node_modules/.bin/tsc'), '-p', join(FIXTURES, 'tsconfig.json'), '--noEmit'],
-      { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
-    );
-    const compileOutput = `${compiled.stdout.toString()}${compiled.stderr.toString()}`;
-    expect(compiled.exitCode, `G2-03 public type authority is incomplete:\n${compileOutput}`).toBe(
-      0,
-    );
-
-    const api = await loadAuthority();
-    expect(api.ARTIFACT_LOCK_RETRY_DELAYS_MS).toEqual(recovery.lockConstants.retryDelaysMs);
-    expect(Object.isFrozen(api.ARTIFACT_LOCK_RETRY_DELAYS_MS)).toBeTrue();
-    expect(api.ARTIFACT_CENTRAL_LOCK_STALE_MS).toBe(recovery.lockConstants.centralStaleMs);
-    expect(api.ARTIFACT_CENTRAL_LOCK_HEARTBEAT_MS).toBe(recovery.lockConstants.centralHeartbeatMs);
-    expect(api.ARTIFACT_COMPATIBILITY_LOCK_STALE_MS).toBe(
-      recovery.lockConstants.compatibilityStaleMs,
-    );
-    expect(api.ARTIFACT_COMPATIBILITY_LOCK_HEARTBEAT_MS).toBe(
-      recovery.lockConstants.compatibilityHeartbeatMs,
-    );
-
-    for (const item of manifests.successCases) {
-      const input = encoder.encode(item.before);
-      const original = new Uint8Array(input);
-      const result = unwrap(api.editManifestBytes(input, item.request));
-      expect(input, `${item.id}: caller bytes mutated`).toEqual(original);
-      expect(result.bytes, `${item.id}: result aliases caller view`).not.toBe(input);
-      expect(result.bytes.buffer, `${item.id}: result aliases caller backing buffer`).not.toBe(
-        input.buffer,
-      );
-      expect(result.source, item.id).toBe(item.after);
-      expect(result.bytes, item.id).toEqual(encoder.encode(item.after));
-      expect(result.changed, item.id).toBe(item.changed);
-      expect(result.migrated, item.id).toBe(item.migrated);
-      expect(result.touchedTargets, item.id).toEqual(item.touchedTargets);
-      expect(result.beforeSemanticHash, item.id).toBe(semanticHash(api, item.before));
-      expect(result.afterSemanticHash, item.id).toBe(semanticHash(api, item.after));
-      recursivelyFrozen(result);
-    }
-
-    for (const item of manifests.unsafeCases) {
-      const input = encoder.encode(item.source);
-      const original = new Uint8Array(input);
-      const result = api.editManifestBytes(input, item.request);
-      expect(result.ok, item.id).toBeFalse();
-      if (result.ok) throw new Error(`${item.id}: expected refusal`);
-      expect(result.error.reason, item.id).toBe(item.reason);
-      expect(input, `${item.id}: refusal mutated caller bytes`).toEqual(original);
-      expect(JSON.stringify(result.error), item.id).not.toContain('P17_SECRET_CANARY');
-      recursivelyFrozen(result.error);
-    }
-  }, 60_000);
-
   test('executes the pure and coordinated no-op with the exact zero-mutation transcript', async () => {
     const pure = manifestFixture().successCases.find(
       (item) => item.id === 'semantic-no-op-keeps-original-bytes',
@@ -3644,4 +3604,60 @@ describe('EWP-P2-TS04 — lossless human artifacts and recoverable pair mutation
       await assertNoInternalResidue(ports, run.root);
     });
   }, 300_000);
+
+  test('publishes the closed types, editor, lock constants, and pair authority', async () => {
+    const manifests = manifestFixture();
+    const recovery = recoveryFixture();
+    guardManifestFixture(manifests);
+    guardRecoveryFixture(recovery);
+
+    const compiled = await publicTypeCompilation;
+    const compileOutput = compiled.output;
+    expect(compiled.exitCode, `G2-03 public type authority is incomplete:\n${compileOutput}`).toBe(
+      0,
+    );
+
+    const api = await loadAuthority();
+    expect(api.ARTIFACT_LOCK_RETRY_DELAYS_MS).toEqual(recovery.lockConstants.retryDelaysMs);
+    expect(Object.isFrozen(api.ARTIFACT_LOCK_RETRY_DELAYS_MS)).toBeTrue();
+    expect(api.ARTIFACT_CENTRAL_LOCK_STALE_MS).toBe(recovery.lockConstants.centralStaleMs);
+    expect(api.ARTIFACT_CENTRAL_LOCK_HEARTBEAT_MS).toBe(recovery.lockConstants.centralHeartbeatMs);
+    expect(api.ARTIFACT_COMPATIBILITY_LOCK_STALE_MS).toBe(
+      recovery.lockConstants.compatibilityStaleMs,
+    );
+    expect(api.ARTIFACT_COMPATIBILITY_LOCK_HEARTBEAT_MS).toBe(
+      recovery.lockConstants.compatibilityHeartbeatMs,
+    );
+
+    for (const item of manifests.successCases) {
+      const input = encoder.encode(item.before);
+      const original = new Uint8Array(input);
+      const result = unwrap(api.editManifestBytes(input, item.request));
+      expect(input, `${item.id}: caller bytes mutated`).toEqual(original);
+      expect(result.bytes, `${item.id}: result aliases caller view`).not.toBe(input);
+      expect(result.bytes.buffer, `${item.id}: result aliases caller backing buffer`).not.toBe(
+        input.buffer,
+      );
+      expect(result.source, item.id).toBe(item.after);
+      expect(result.bytes, item.id).toEqual(encoder.encode(item.after));
+      expect(result.changed, item.id).toBe(item.changed);
+      expect(result.migrated, item.id).toBe(item.migrated);
+      expect(result.touchedTargets, item.id).toEqual(item.touchedTargets);
+      expect(result.beforeSemanticHash, item.id).toBe(semanticHash(api, item.before));
+      expect(result.afterSemanticHash, item.id).toBe(semanticHash(api, item.after));
+      recursivelyFrozen(result);
+    }
+
+    for (const item of manifests.unsafeCases) {
+      const input = encoder.encode(item.source);
+      const original = new Uint8Array(input);
+      const result = api.editManifestBytes(input, item.request);
+      expect(result.ok, item.id).toBeFalse();
+      if (result.ok) throw new Error(`${item.id}: expected refusal`);
+      expect(result.error.reason, item.id).toBe(item.reason);
+      expect(input, `${item.id}: refusal mutated caller bytes`).toEqual(original);
+      expect(JSON.stringify(result.error), item.id).not.toContain('P17_SECRET_CANARY');
+      recursivelyFrozen(result.error);
+    }
+  }, 60_000);
 });
