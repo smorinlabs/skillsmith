@@ -25,7 +25,7 @@
  * Shard assignment: greedy longest-first bin packing over the per-file weights
  * in scripts/test-shard-weights.json (seconds measured by CI terminal receipts;
  * unknown files get `defaultSeconds`). Multiply by estimated worker slots for
- * suites with internal parallelism. Ties break by path and then by lowest
+ * parallel or contention-sensitive suites. Ties break by path and then by lowest
  * shard index, so assignment is deterministic, needs no shared state between
  * jobs, and degenerates to round-robin when all weights are equal.
  */
