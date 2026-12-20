@@ -1526,6 +1526,26 @@ const spawnLockWorker = (
   });
 };
 
+// Hundreds of independent signal cases start this same fixture. Compile its module graph once
+// per test process, outside the case directories inspected by the residue assertions. Each case
+// still gets a fresh Bun process, a private cwd and the original IPC and signal protocol.
+let crashChild: Promise<string> | undefined;
+const buildCrashChild = async (): Promise<string> => {
+  const outdir = await makeRoot('crash-child');
+  const build = await Bun.build({
+    entrypoints: [join(FIXTURES, 'crash-child.ts')],
+    target: 'bun',
+    format: 'cjs',
+    bytecode: true,
+    outdir,
+  });
+  const entry = build.outputs.find((output) => output.kind === 'entry-point');
+  if (!build.success || entry === undefined) {
+    throw new Error(`crash fixture build failed: ${build.logs.join('\n')}`);
+  }
+  return entry.path;
+};
+
 const runCrashWorker = async (
   root: string,
   selector: Readonly<Record<string, unknown>>,
@@ -1544,7 +1564,8 @@ const runCrashWorker = async (
   let targetObserved = false;
   const barriers: Readonly<Record<string, unknown>>[] = [];
   const physicalPoints: Readonly<Record<string, unknown>>[] = [];
-  const child = Bun.spawn([process.execPath, join(FIXTURES, 'crash-child.ts')], {
+  crashChild ??= buildCrashChild();
+  const child = Bun.spawn([process.execPath, await crashChild], {
     cwd: root,
     stdout: 'ignore',
     stderr: 'ignore',
