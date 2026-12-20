@@ -1,13 +1,20 @@
 # CI checks and sharded tests
 
-Product CI runs the test terminal in six jobs. Each test file still runs in a
+Product CI runs the test terminal in eight jobs. Each test file still runs in a
 fresh Bun process with the serial runner's flags, timeout, and skip policy.
 `scripts/test-shard-weights.json` assigns files deterministically using recorded
-durations; new files receive the default weight. Weights affect scheduling only.
+durations. New files receive the default weight. Each shard runs up to four files
+at once. For suites that start their own parallel work, `shardSlots` multiplies
+the recorded seconds during partitioning so fewer other files compete with them.
+The order within each shard still uses the measured durations.
+
+Use `just test-shard 1` through `just test-shard 8` to reproduce individual
+partitions on a host with the CI prerequisites. `just ci-local` runs the same
+manifest through `just check` in one local invocation.
 
 `Test shard aggregate` independently discovers the test manifest and verifies all
-six receipts and their JUnit reports. Every file must appear exactly once, and
-the global allowlist must still contain 42 skips across eight files. Missing,
+eight receipts and their JUnit reports. Every file must appear exactly once, and
+the global allowlist must still contain 49 skips across eight files. Missing,
 duplicate, failed, or inconsistent evidence fails the check.
 
 `CI result` waits for every product CI job, including the shard matrix, aggregate,
@@ -19,7 +26,7 @@ not prevent it from reporting failure. It requires no checkout or network call.
 
 Local `just check` retains the serial test terminal and the same seven non-test
 checks. CI runs those same seven commands exactly once across three parallel
-jobs, alongside the six test shards:
+jobs, alongside the eight test shards:
 
 | CI job | Commands |
 |---|---|
@@ -36,7 +43,7 @@ or run a second test terminal. `just check-gates` remains available locally.
 **Re-run failed jobs** works (#128). Each shard uploads its evidence as
 `test-shard-<shard>-<run id>` with `overwrite: true`, so a re-run shard replaces
 only its own earlier artifact. `Test shard aggregate` downloads
-`test-shard-*-<run id>`: the latest evidence of all six shards, from whichever
+`test-shard-*-<run id>`: the latest evidence of all eight shards, from whichever
 attempt produced each. Every attempt of a run checks out the same commit
 (`GITHUB_SHA` does not change on re-run), and the aggregate still fails closed
 when a receipt's manifest digest disagrees with its own discovery. A cancelled

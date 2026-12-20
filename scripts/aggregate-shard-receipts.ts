@@ -17,7 +17,7 @@
  *   the receipt, with zero failures and the allowlisted skip count,
  * - no unreferenced JUnit files are present,
  * - the global skip allowlist (EXPECTED_ALLOWED_SKIP_FILES=8,
- *   EXPECTED_ALLOWED_SKIPS=42) holds over the union.
+ *   EXPECTED_ALLOWED_SKIPS=49) holds over the union.
  *
  * Layout: --receipts=<dir> contains one subdirectory per shard, each with
  * `shard-receipt.json` and `junit/*.xml` as written by run-test-files-shard.ts.

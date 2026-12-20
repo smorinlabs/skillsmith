@@ -24,7 +24,8 @@
  *
  * Shard assignment: greedy longest-first bin packing over the per-file weights
  * in scripts/test-shard-weights.json (seconds measured by CI terminal receipts;
- * unknown files get `defaultSeconds`). Ties break by path and then by lowest
+ * unknown files get `defaultSeconds`). Multiply by estimated worker slots for
+ * suites with internal parallelism. Ties break by path and then by lowest
  * shard index, so assignment is deterministic, needs no shared state between
  * jobs, and degenerates to round-robin when all weights are equal.
  */
@@ -96,6 +97,7 @@ export function junitFileName(position: number): string {
 export type ShardWeights = Readonly<{
   defaultSeconds: number;
   seconds: ReadonlyMap<string, number>;
+  shardSlots?: ReadonlyMap<string, number>;
 }>;
 
 export const EQUAL_WEIGHTS: ShardWeights = { defaultSeconds: 1, seconds: new Map() };
@@ -106,6 +108,7 @@ export function loadShardWeights(
   const raw = JSON.parse(readFileSync(path, 'utf8')) as {
     defaultSeconds?: unknown;
     seconds?: Record<string, unknown>;
+    shardSlots?: unknown;
   };
   const valid = (value: unknown): value is number =>
     typeof value === 'number' && Number.isInteger(value) && value > 0;
@@ -117,7 +120,17 @@ export function loadShardWeights(
     if (!valid(value)) fail(`${path}: weight for ${file} must be a positive integer`);
     seconds.set(file, value);
   }
-  return { defaultSeconds: raw.defaultSeconds, seconds };
+  const shardSlots = new Map<string, number>();
+  if (raw.shardSlots !== undefined) {
+    if (!raw.shardSlots || typeof raw.shardSlots !== 'object' || Array.isArray(raw.shardSlots)) {
+      fail(`${path}: shardSlots must be an object`);
+    }
+    for (const [file, slots] of Object.entries(raw.shardSlots)) {
+      if (!valid(slots)) fail(`${path}: shardSlots for ${file} must be a positive integer`);
+      shardSlots.set(file, slots);
+    }
+  }
+  return { defaultSeconds: raw.defaultSeconds, seconds, shardSlots };
 }
 
 /** Partition the manifest into `shardTotal` weight-balanced shards (1-based index). */
@@ -133,7 +146,8 @@ export function selectShardFiles(
   if (!Number.isInteger(shardIndex) || shardIndex < 1 || shardIndex > shardTotal) {
     fail(`invalid shard index ${shardIndex} for ${shardTotal} shards`);
   }
-  const weight = (file: string): number => weights.seconds.get(file) ?? weights.defaultSeconds;
+  const weight = (file: string): number =>
+    (weights.seconds.get(file) ?? weights.defaultSeconds) * (weights.shardSlots?.get(file) ?? 1);
   const loads = Array.from({ length: shardTotal }, () => 0);
   const owner = new Map<string, number>();
   const byWeight = files.toSorted(
