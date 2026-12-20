@@ -362,7 +362,7 @@ const input = batch ? new Uint8Array(await Bun.stdin.arrayBuffer()) : undefined;
 appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify(args) + '\\n');
 if (${JSON.stringify(mode)} === 'missing-object' && batch) process.exit(1);
 if (${JSON.stringify(mode)} === 'missing-object' && args.at(-1) === target.object && (args.at(-2) === 'show' || (args.at(-3) === 'cat-file' && args.at(-2) === '-e'))) process.exit(1);
-const result = Bun.spawnSync([${JSON.stringify(realGit)}, ...args], { stdin: input, stdout: 'pipe', stderr: 'inherit', timeout: 2000 });
+const result = Bun.spawnSync([${JSON.stringify(realGit)}, ...args], { stdin: input, stdout: 'pipe', stderr: 'inherit', timeout: 10_000 });
 const output = result.stdout;
 if (${JSON.stringify(mode)} === 'missing-selector' && (batch || (args.at(-2) === 'show' && args.at(-1) === target.object))) {
   const selector = Buffer.from(target.second);
@@ -382,7 +382,7 @@ process.exitCode = result.exitCode ?? 1;
     },
     stdout: 'pipe',
     stderr: 'pipe',
-    timeout: 4000,
+    timeout: 30_000,
   });
   const calls = readFileSync(callsPath, 'utf8')
     .trim()

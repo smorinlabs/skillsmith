@@ -391,7 +391,7 @@ export async function runFilesSerially(
 
 export function resolveTestConcurrency(
   raw: string | null | undefined = process.env.SKILLSMITH_TEST_CONCURRENCY ?? null,
-  fallback = Math.max(1, Math.min(8, availableParallelism())),
+  fallback = Math.max(1, Math.min(6, availableParallelism())),
 ): number {
   if (raw === null || raw === undefined || raw === '') return fallback;
   if (!/^[1-9]\d*$/.test(raw)) {
