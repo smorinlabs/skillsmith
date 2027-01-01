@@ -9,6 +9,7 @@ import {
 } from '../../src/agents/capabilities.ts';
 import { type ToolRegistry, createToolRegistry, toolRegistry } from '../../src/agents/registry.ts';
 import { fromLedgerV2Dto, ledgerSemanticRevision } from '../../src/artifacts/ledger-codec.ts';
+import type { LedgerModel } from '../../src/artifacts/ledger-types.ts';
 import { toCapabilitySnapshotV1Dto } from '../../src/contracts/v1/capability-snapshot.ts';
 import { emptyLedgerModel } from '../../src/place/ledger.ts';
 import { defaultRuntimePorts } from '../../src/ports/default.ts';
@@ -1118,6 +1119,54 @@ describe('state revisions and snapshot reads', () => {
         resourceId: 'ledger:user',
       },
     });
+
+    const skills: LedgerModel['skills'] = Object.fromEntries(
+      Array.from({ length: 2_000 }, (_, index) => {
+        const sourcePath = `/fixture/source/skill-${index}`;
+        const pair = {
+          placementPath: `/fixture/live/skill-${index}`,
+          mode: 'dev' as const,
+          pinned: null,
+          dev: {
+            sourcePath,
+            resolvedPath: sourcePath,
+            repoRoot: null,
+            sourceRelPath: null,
+            remote: null,
+            recordedAt: '2026-07-16T00:00:00.000Z',
+          },
+          journal: null,
+        };
+        return [`skill-${index}`, { tools: { codex: pair } }];
+      }),
+    );
+    const largeLedgerModel: LedgerModel = { ...guardedLedgerModel, skills };
+    const largeLedgerRevision = unwrap(
+      createExpectedRevisionV1({
+        schemaVersion: 1,
+        domain: 'ledger',
+        resourceId: 'ledger:user',
+        state: 'present',
+        targetIdentity: '/fixture/data/placements.json',
+        targetKind: 'file',
+        targetMetadataIdentity: `metadata:v1:${HEX.a}`,
+        parentIdentity: '/fixture/data',
+        parentKind: 'directory',
+        parentMetadataIdentity: `metadata:v1:${HEX.b}`,
+        byteRevision: `sha256:${HEX.c}`,
+        semanticRevision: unwrap(ledgerSemanticRevision(largeLedgerModel)),
+      }),
+    );
+    const largeLedger = component(largeLedgerRevision, largeLedgerModel);
+    const largeLedgerRead = await readObservedStateSnapshotV1(request, {
+      ...repositories,
+      ledger: {
+        observe: async () => okResult(largeLedger),
+        observeRevision: async () => okResult(largeLedger.revision),
+        stage: stageLogicalRepositoryEditV1,
+      },
+    } as unknown as ObservedStateRepositoriesV1);
+    expect(largeLedgerRead.ok).toBeTrue();
   });
 
   test('rejects resource IDs duplicated across domains before repository access', async () => {
