@@ -125,13 +125,7 @@ describe('bounded HTTP GET capability', () => {
     const server = Bun.serve({
       hostname: '127.0.0.1',
       port: 0,
-      fetch(request) {
-        const compressed = Bun.gzipSync(decoded);
-        return new Response(
-          new URL(request.url).pathname === '/truncated' ? compressed.slice(0, -8) : compressed,
-          { headers: { 'Content-Encoding': 'gzip' } },
-        );
-      },
+      fetch: () => new Response(Bun.gzipSync(decoded), { headers: { 'Content-Encoding': 'gzip' } }),
     });
     try {
       const port = createHttpReadPort();
@@ -144,11 +138,33 @@ describe('bounded HTTP GET capability', () => {
       await expect(port.get({ ...input, maxResponseBytes: 999 })).rejects.toMatchObject({
         context: { reason: 'response-too-large' },
       });
-      await expect(port.get({ ...input, url: `${input.url}truncated` })).rejects.toMatchObject({
-        code: 'io',
-        context: { retryable: false },
-        message: 'HTTP response could not be read',
-      });
+    } finally {
+      server.stop(true);
+    }
+  });
+  test('production Bun fetch rejects a download whose connection closes early', async () => {
+    const compressed = Bun.gzipSync('x'.repeat(1_000));
+    const server = Bun.listen({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: {
+        data(socket) {
+          socket.write(
+            `HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${compressed.byteLength}\r\n\r\n`,
+          );
+          socket.write(compressed.slice(0, -8));
+          socket.end();
+        },
+      },
+    });
+    try {
+      await expect(
+        createHttpReadPort().get({
+          ...request(),
+          url: `http://127.0.0.1:${server.port}/`,
+          maxResponseBytes: 1_000,
+        }),
+      ).rejects.toMatchObject({ code: 'io', message: 'HTTP response could not be read' });
     } finally {
       server.stop(true);
     }

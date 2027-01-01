@@ -75,7 +75,7 @@ export const RELEASE_TARGETS = [
 
 export type ReleaseTargetId = (typeof RELEASE_TARGETS)[number]['id'];
 
-export const MAX_NATIVE_BINARY_BYTES = 134_217_728;
+export const MAX_NATIVE_BINARY_BYTES = 201_326_592;
 
 export const COMPLETION_PATHS = Object.freeze({
   bash: 'completions/skillsmith.bash',

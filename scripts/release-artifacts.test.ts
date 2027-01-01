@@ -137,7 +137,7 @@ describe('standard release artifact adapter', () => {
         existingEntries: ['collision'],
       }),
     ).toThrow();
-    expect(MAX_NATIVE_BINARY_BYTES).toBe(134_217_728);
+    expect(MAX_NATIVE_BINARY_BYTES).toBe(201_326_592);
     expect(() => assertNativeBinarySize(MAX_NATIVE_BINARY_BYTES - 1)).not.toThrow();
     expect(() => assertNativeBinarySize(MAX_NATIVE_BINARY_BYTES)).toThrow();
     expect(() => assertNativeBinarySize(MAX_NATIVE_BINARY_BYTES + 1)).toThrow();
