@@ -157,7 +157,8 @@ jobs:
   candidate:
     needs: [guard, release-lookup]
     if: needs.release-lookup.outputs.candidate-mode == 'build'
-    runs-on: ubuntu-24.04
+    # GoReleaser uses /usr/bin/codesign before packaging both Mac targets.
+    runs-on: macos-15
     environment: release-candidate
     permissions:
       contents: read
@@ -191,11 +192,21 @@ jobs:
           SKILLSMITH_TOOL_BIN_DIR="$tool_bin" ./scripts/install-gitleaks.sh
           echo "$tool_bin" >> "$GITHUB_PATH"
       # GitHub-only releases ship ad-hoc signed macOS binaries (ADR 0011); no Apple values are present.
-      - name: Build, scan, and bundle the unsigned-macOS candidate
+      - name: Build and scan the candidate with ad hoc macOS signatures
+        run: bun scripts/build-release.ts --target all --mode release --macos-signing none --output dist/release
+      - name: Verify both packaged Mac binaries before retaining the candidate
+        shell: bash
         run: |
-          bun scripts/build-release.ts --target all --mode release --macos-signing none --output dist/release
-          tar --format=posix -cf candidate-bundle.tar dist/release
-          sha256sum candidate-bundle.tar > candidate-bundle.tar.sha256
+          for arch in arm64 x64; do
+            binary="$RUNNER_TEMP/skillsmith-$arch"
+            tar -xOzf "dist/release/skillsmith-$RELEASE_TAG-darwin-$arch.tar.gz" skillsmith > "$binary"
+            codesign --verify --strict "$binary"
+            codesign --display --verbose=4 "$binary" 2>&1 | grep -Fx 'Signature=adhoc'
+          done
+      - name: Bundle the validated build
+        run: |
+          COPYFILE_DISABLE=1 /usr/bin/tar --format=pax -cf candidate-bundle.tar dist/release
+          shasum -a 256 candidate-bundle.tar > candidate-bundle.tar.sha256
       - name: Retain the private candidate for recovery
         id: candidate
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -216,7 +227,7 @@ jobs:
             --arg candidateArtifactDigest '${{ steps.candidate.outputs.artifact-digest }}' \
             --arg candidateArtifactId "$CANDIDATE_ARTIFACT_ID" \
             --arg candidateBundleSha256 "$(cut -d' ' -f1 candidate-bundle.tar.sha256)" \
-            --arg candidateMetadataSha256 "$(sha256sum dist/release/metadata.json | cut -d' ' -f1)" \
+            --arg candidateMetadataSha256 "$(shasum -a 256 dist/release/metadata.json | cut -d' ' -f1)" \
             --arg runId "$GITHUB_RUN_ID" \
             --arg sha '${{ needs.guard.outputs.sha }}' \
             --arg tag "$RELEASE_TAG" \

@@ -13,6 +13,34 @@ const source = (path: string): Promise<string> => readFile(resolve(ROOT, path), 
 const secrets = Object.fromEntries(MACOS_SIGNING_SECRET_NAMES.map((name) => [name, 'value']));
 
 describe('macOS signing mode', () => {
+  test('the protected build signs macOS releases before GoReleaser archives them', async () => {
+    const workflow = Bun.YAML.parse(await source('.github/workflows/release.yml')) as {
+      jobs: { candidate: { 'runs-on': string; steps: { run?: string }[] } };
+    };
+    const candidate = workflow.jobs.candidate;
+    expect(candidate['runs-on']).toBe('macos-15');
+    const commands = candidate.steps.map((step) => step.run ?? '');
+    const build = commands.findIndex((command) => command.includes('bun scripts/build-release.ts'));
+    const verify = commands.findIndex((command) => command.includes('codesign --verify --strict'));
+    const bundle = commands.findIndex((command) => command.includes('-cf candidate-bundle.tar'));
+    expect(commands[build]).toContain('--mode release --macos-signing none');
+    expect(verify).toBeGreaterThan(build);
+    expect(bundle).toBeGreaterThan(verify);
+    expect(commands[verify]).toContain('for arch in arm64 x64');
+    expect(commands[verify]).toContain('skillsmith-$RELEASE_TAG-darwin-$arch.tar.gz');
+    expect(commands[verify]).toContain("grep -Fx 'Signature=adhoc'");
+
+    const config = Bun.YAML.parse(await source('.goreleaser.yaml')) as {
+      builds: { id: string; hooks?: { post?: string[] } }[];
+    };
+    const hooks = config.builds.find((build) => build.id === 'skillsmith')?.hooks?.post;
+    expect(hooks).toContain(
+      '{{ if and (eq .Os "darwin") (not .IsSnapshot) (not (isEnvSet "MACOS_SIGN_P12")) }} ' +
+        '/usr/bin/codesign --force --sign - --identifier skillsmith "{{ .Path }}" ' +
+        '{{ else }}true{{ end }}',
+    );
+  });
+
   test('apple signing in release mode requires all five Apple values', () => {
     expect(
       resolveMacosSigning({

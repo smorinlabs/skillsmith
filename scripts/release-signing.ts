@@ -1,6 +1,6 @@
 // macOS signing mode for release candidates (P24, ADR 0011).
 // `apple`: Developer ID signing and notarization through GoReleaser; needs all five values.
-// `none`: ad-hoc signatures written by `bun build --compile`; refuses any Apple value so a
+// `none`: GoReleaser signs both compiled Mac binaries ad hoc before packaging. Refuse Apple values so a
 // partly configured signing setup cannot silently produce an unsigned release.
 
 import { isAtLeastVersion } from './tool-versions.ts';
@@ -14,7 +14,7 @@ export const MACOS_SIGNING_SECRET_NAMES = [
 ] as const;
 
 // oven-sh/bun#32159: Bun before 1.4.1 writes an invalid ad-hoc signature on darwin-arm64.
-// Notarized builds overwrite it; unsigned builds ship it, so they need the fixed Bun.
+// Keep the compiler minimum even though the post-build hook now replaces the signature.
 export const UNSIGNED_MINIMUM_BUN_VERSION = '1.4.1';
 
 export type MacosSigning = 'apple' | 'none';

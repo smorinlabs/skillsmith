@@ -22,6 +22,14 @@ builds:
       - --env=disable
       - --no-compile-autoload-dotenv
       - --no-compile-autoload-bunfig
+    # Bun can leave its own invalid signature on the compiled Intel executable.
+    # Sign the final bytes before archiving. Apple releases use notarize below.
+    hooks:
+      post:
+        - >-
+          {{ if and (eq .Os "darwin") (not .IsSnapshot) (not (isEnvSet "MACOS_SIGN_P12")) }}
+          /usr/bin/codesign --force --sign - --identifier skillsmith "{{ .Path }}"
+          {{ else }}true{{ end }}
 
 notarize:
   macos:
@@ -106,7 +114,6 @@ homebrew_casks:
     url:
       template: >-
         https://github.com/smorinlabs/skillsmith/releases/download/{{ .Tag }}/{{ .ArtifactName }}
-      verified: github.com/smorinlabs/skillsmith/
     repository:
       owner: smorinlabs
       name: homebrew-tap
