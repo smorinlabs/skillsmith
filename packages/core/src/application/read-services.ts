@@ -47,7 +47,7 @@ import type {
 import { type SkillSmithError, errorMessage, safeErrorCode } from '../errors.ts';
 import { emitOperationPlanCreated } from '../execution/observation.ts';
 import { readCommandInventory, readSkillInventory } from '../inventory/read.ts';
-import { redactSensitiveValue } from '../safety/redaction.ts';
+import { redactReport, redactSensitiveValue } from '../safety/redaction.ts';
 import { type CrossToolNameGroup, groupCrossToolNames } from '../scan/cross-tool-names.ts';
 import { validateSelectionRequest } from '../selection/resolve.ts';
 import type {
@@ -1732,7 +1732,7 @@ export const finalizeStatusApplicationReport = (
 ): FinalizedStatusApplicationReport => {
   let candidate: unknown;
   try {
-    candidate = redactSensitiveValue(toStatusV1Dto(report));
+    candidate = redactReport(toStatusV1Dto(report));
   } catch {
     return { ok: false, error: STATUS_RENDERING_FAILURE };
   }

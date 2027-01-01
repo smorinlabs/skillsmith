@@ -2656,6 +2656,33 @@ describe('EWP-CMD-STATUS-TS06', () => {
     }
   });
 
+  test('a report with hundreds of entries is rendered in full and still redacted', () => {
+    const canary = 'sk-statusCanary123456789';
+    const copies = 30;
+    const report = cloneGolden();
+    const originals = entriesOf(report);
+    report.entries = Array.from({ length: copies }, (_, copy) =>
+      structuredClone(originals).map((entry) => ({ ...entry, name: `${entry.name}-${copy}` })),
+    ).flat();
+    const summary = report.summary as Record<'entries' | 'converged' | 'drifting', number>;
+    summary.entries *= copies;
+    summary.converged *= copies;
+    summary.drifting *= copies;
+    const last = placementAt(
+      entryNamed(report, `source-drift-${copies - 1}`),
+      0,
+      'last source-drift placement',
+    );
+    ((last.live as UnknownRecord).value as UnknownRecord).linkTarget =
+      `https://user:${canary}@example.test/repo`;
+
+    const finalized = finalizeStatusApplicationReport(report) as unknown as UnknownRecord;
+    expect(finalized.ok).toBeTrue();
+    expect(entriesOf(finalized.value as UnknownRecord)).toHaveLength(originals.length * copies);
+    expect(JSON.stringify(finalized)).not.toContain(canary);
+    expect(JSON.stringify(finalized)).not.toContain('[MAX_NODES]');
+  });
+
   test('family 23: no-write canaries, selected-root failure, and unreadable unselected Claude isolation', async () => {
     const selectedRoot = '/home/test/.agents/skills';
     const unselectedClaudeManaged = '/etc/claude-code/.claude/skills';

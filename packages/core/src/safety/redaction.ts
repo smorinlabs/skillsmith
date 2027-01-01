@@ -175,17 +175,13 @@ const projectPropertyNames = (
   return projected;
 };
 
-/**
- * Recursively copy and freeze ordinary data without invoking accessors, iterators, proxy traps, or
- * exotic prototypes. Errors are reduced exclusively from safe own data descriptors.
- */
-export const redactSensitiveValue = (input: unknown): unknown => {
+const redactValue = (input: unknown, maxNodes: number): unknown => {
   let visitedNodes = 0;
   const ancestors = new WeakSet<object>();
 
   const visit = (value: unknown, depth: number): unknown => {
     visitedNodes++;
-    if (visitedNodes > MAX_NODES) return '[MAX_NODES]';
+    if (visitedNodes > maxNodes) return '[MAX_NODES]';
     if (depth > MAX_DEPTH) return '[MAX_DEPTH]';
     if (value === null || typeof value === 'boolean') return value;
     if (typeof value === 'string') return redactSensitiveString(value);
@@ -276,6 +272,22 @@ export const redactSensitiveValue = (input: unknown): unknown => {
 
   return visit(input, 0);
 };
+
+/**
+ * Recursively copy and freeze ordinary data without invoking accessors, iterators, proxy traps, or
+ * exotic prototypes. Errors are reduced exclusively from safe own data descriptors.
+ *
+ * The node limit bounds values of unknown origin, such as thrown errors: shared references are
+ * copied at each position, so a few objects that reference each other can expand exponentially.
+ */
+export const redactSensitiveValue = (input: unknown): unknown => redactValue(input, MAX_NODES);
+
+/**
+ * Apply the same redaction to a report that SkillSmith built itself. Its size follows the user's
+ * inventory, so it is always scanned in full: a node limit would only make large reports fail.
+ */
+export const redactReport = (report: unknown): unknown =>
+  redactValue(report, Number.POSITIVE_INFINITY);
 
 /** Compatibility alias: deliberately the same function object, never a wrapper. */
 export const redactObservationValue: typeof redactSensitiveValue = redactSensitiveValue;
