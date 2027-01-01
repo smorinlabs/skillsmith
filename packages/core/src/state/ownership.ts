@@ -37,9 +37,10 @@ export interface OrdinaryDataOwnershipOptions {
   readonly rootPath?: string;
   readonly objectPrototype?: 'ordinary' | 'null';
   readonly acceptProperty?: OrdinaryPropertyPolicy;
+  readonly maxNodes?: number;
 }
 
-const MAX_OWNED_NODES = 20_000;
+const DEFAULT_MAX_OWNED_NODES = 20_000;
 const MAX_OWNED_DEPTH = 64;
 
 interface OwnershipBudget {
@@ -63,7 +64,8 @@ const ownValue = (
   options: OrdinaryDataOwnershipOptions,
 ): Result<unknown, OrdinaryDataError> => {
   budget.nodes += 1;
-  if (budget.nodes > MAX_OWNED_NODES) return err(ownershipError('nodes', path));
+  if (budget.nodes > (options.maxNodes ?? DEFAULT_MAX_OWNED_NODES))
+    return err(ownershipError('nodes', path));
   if (depth > MAX_OWNED_DEPTH) return err(ownershipError('depth', path));
 
   if (input === null || typeof input === 'boolean') return ok(input);

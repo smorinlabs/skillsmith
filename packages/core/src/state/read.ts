@@ -1,3 +1,4 @@
+import { LEDGER_ARTIFACT_MAX_NODES } from '../artifacts/codec.ts';
 import { hashCanonicalInput, hashManifestSemantics } from '../artifacts/hash.ts';
 import type { LedgerModel } from '../artifacts/ledger-types.ts';
 import { hashPortableLock, serializePortableLock } from '../artifacts/lock.ts';
@@ -308,6 +309,11 @@ const coherentObservationValue = (revision: ExpectedRevisionV1, value: unknown):
   );
 };
 
+/** Room for the revision and wrapper objects that surround an observed ledger. */
+const OBSERVATION_ENVELOPE_NODES = 1_024;
+/** Must admit every ledger the ledger codec accepts, or a valid ledger becomes unreadable. */
+const LEDGER_OBSERVATION_MAX_NODES = LEDGER_ARTIFACT_MAX_NODES + OBSERVATION_ENVELOPE_NODES;
+
 const ownObservation = <Model>(
   input: ObservedComponentV1<Model>,
   descriptor: ResourceDescriptor,
@@ -316,6 +322,7 @@ const ownObservation = <Model>(
     rootPath: `$observation.${descriptor.domain}.${descriptor.resourceId}`,
     objectPrototype: 'null',
     acceptProperty: acceptsSnapshotProperty(descriptor.domain),
+    ...(descriptor.domain === 'ledger' ? { maxNodes: LEDGER_OBSERVATION_MAX_NODES } : {}),
   });
   if (!owned.ok || typeof owned.value !== 'object' || owned.value === null) {
     return err(invalidObservation(descriptor.domain, descriptor.resourceId));
