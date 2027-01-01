@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Deprecation } from '../../application/types.ts';
 import type { DoctorRunResult } from '../../doctor/types.ts';
-import { redactSensitiveValue } from '../../safety/redaction.ts';
+import { redactReport } from '../../safety/redaction.ts';
 import { createJsonWireCodec } from '../codec.ts';
 
 const digest = z.string().regex(/^sha256:[0-9a-f]{64}$/u) as z.ZodType<`sha256:${string}`>;
@@ -277,7 +277,7 @@ export const toHealthV2Dto = (
       ? {}
       : { deprecations: deprecations.map((deprecation) => ({ ...deprecation })) }),
   };
-  return HealthV2Schema.parse(redactSensitiveValue(dto));
+  return HealthV2Schema.parse(redactReport(dto));
 };
 
 export const healthV2Codec = createJsonWireCodec(

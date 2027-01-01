@@ -94,4 +94,23 @@ describe('doctor output', () => {
       remediation: 'token=[REDACTED]',
     });
   });
+
+  test('the public health@2 mapper keeps and redacts every finding in a large report', () => {
+    const canary = 'sk-doctor-review-canary';
+    const count = 1_000;
+    const dto = toHealthV2Dto({
+      findings: Array.from({ length: count }, (_, index) => ({
+        ...finding,
+        findingId: `finding:v1:${index.toString(16).padStart(64, '0')}`,
+        message: `token=${canary}`,
+      })),
+      counts: { ok: count, warning: 0, error: 0 },
+      repair: { mode: 'not-requested', operations: [], results: [] },
+      mutation: { kind: 'none', planned: 0, changed: 0, unchanged: 0, failed: 0 },
+    });
+
+    expect(dto.findings).toHaveLength(count);
+    expect(dto.findings.at(-1)?.message).toBe('token=[REDACTED]');
+    expect(JSON.stringify(dto)).not.toContain(canary);
+  });
 });
