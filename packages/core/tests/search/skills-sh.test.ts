@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { toPortError } from '../../src/ports/errors.ts';
+import { createHttpReadPort } from '../../src/ports/http.ts';
 import { createSkillsShProvider, parseSkillsShResponse } from '../../src/search/skills-sh.ts';
 import {
   encodedSearch,
@@ -76,6 +77,37 @@ describe('skills.sh provider', () => {
       expect(parseSkillsShResponse(encodedSearch(payload), searchRequest).ok).toBe(false);
     expect(parseSkillsShResponse(new Uint8Array([255]), searchRequest).ok).toBe(false);
     expect(parseSkillsShResponse(encodedSearch(), { ...searchRequest, limit: 1 }).ok).toBe(false);
+  });
+  test('never reports partial results when the server sends a cut compressed body', async () => {
+    // Bun 1.5 returns what a cut gzip body decodes to; earlier versions reject it.
+    const compressed = Bun.gzipSync(encodedSearch());
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: (request) =>
+        new Response(compressed.slice(0, Number(new URL(request.url).pathname.slice(1))), {
+          headers: { 'Content-Encoding': 'gzip' },
+        }),
+    });
+    try {
+      const http = createHttpReadPort();
+      const searchCutAt = (length: number) =>
+        createSkillsShProvider(
+          searchPorts({
+            get: (input) =>
+              http.get({ ...input, url: `http://127.0.0.1:${server.port}/${length}` }),
+          }),
+        ).search(searchRequest);
+      const complete = await searchCutAt(compressed.byteLength);
+      expect(complete.ok).toBe(true);
+      expect((await searchCutAt(compressed.byteLength >> 1)).ok).toBe(false);
+      for (let length = 0; length < compressed.byteLength; length++) {
+        const result = await searchCutAt(length);
+        if (result.ok && complete.ok) expect(result.value).toEqual(complete.value);
+      }
+    } finally {
+      server.stop(true);
+    }
   });
   test('performs at most one retry within the same deadline and respects Retry-After', async () => {
     let calls = 0;
