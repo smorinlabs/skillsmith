@@ -12,7 +12,7 @@ npm, Homebrew, and Apple signing start at the first signed release.
   `force-tag-creation`, merging a release PR creates the `v<version>` tag at the merge commit and then
   an exact draft release.
 - GoReleaser builds the four targets with Bun (Linux x64/arm64, macOS x64/arm64), the archives, and
-  `SHA256SUMS`. `release.yml` uses Bun 1.4.2 and GoReleaser v2.18.2, the versions per-PR CI tests.
+  `SHA256SUMS`. `release.yml` uses Bun 1.5.0 and GoReleaser v2.18.2, the versions per-PR CI tests.
   Unsigned macOS builds require Bun 1.4.1 or newer.
 - Local `just check` runs the ordinary checks and every tracked Bun test file exactly once, serially,
   in a fresh Bun process. [Product CI](ci.md) distributes the tests across twelve shards and validates

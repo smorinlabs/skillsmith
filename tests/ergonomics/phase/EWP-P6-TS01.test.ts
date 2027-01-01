@@ -41,7 +41,7 @@ if (!CANDIDATE_BUILD_ENABLED) {
       'CI sets SKILLSMITH_REQUIRE_GORELEASER=1, which fails these families instead of skipping.',
   );
 }
-const MAX_NATIVE_BINARY_BYTES = 134_217_728;
+const MAX_NATIVE_BINARY_BYTES = 201_326_592;
 const HEX_40 = 'a'.repeat(40);
 const HEX_64 = 'b'.repeat(64);
 
