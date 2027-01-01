@@ -858,7 +858,7 @@ export type BuildReleaseCandidateInput = Readonly<{
   sourceRevision: string;
   target: 'all';
   mode?: 'snapshot' | 'release';
-  // `none` builds release-mode candidates with Bun's ad-hoc macOS signatures (ADR 0011).
+  // In release mode, `none` selects the GoReleaser ad hoc signing hook (ADR 0011).
   macosSigning?: 'apple' | 'none';
   releaseSecrets?: Readonly<
     Record<

@@ -13,7 +13,10 @@ npm, Homebrew, and Apple signing start at the first signed release.
   an exact draft release.
 - GoReleaser builds the four targets with Bun (Linux x64/arm64, macOS x64/arm64), the archives, and
   `SHA256SUMS`. `release.yml` uses Bun 1.5.0 and GoReleaser v2.18.2, the versions per-PR CI tests.
-  Unsigned macOS builds require Bun 1.4.1 or newer.
+  GitHub-only builds require macOS and Bun 1.4.1 or newer. Bun can leave an invalid signature
+  on the Intel executable. A GoReleaser post-build hook runs `codesign` on both Mac binaries
+  before GoReleaser creates the archives and computes their checksums. Snapshots and Developer ID
+  builds skip this hook.
 - Local `just check` runs the ordinary checks and every tracked Bun test file exactly once, serially,
   in a fresh Bun process. [Product CI](ci.md) distributes the tests across twelve shards and validates
   their combined evidence before `CI result` can succeed.
@@ -57,8 +60,9 @@ The tag starts `.github/workflows/release.yml`:
 2. `release-lookup` finds the one release with the exact tag by listing releases, retrying six times
    ten seconds apart, and passes its ID on. It reads drafts with `contents: write` and runs no
    repository code and no mutation.
-3. The `release-candidate` environment builds the unsigned-macOS candidate, scans it, and retains the
-   bundle for 90 days. No secrets are present.
+3. The `candidate` job runs on `macos-15` after approval in the `release-candidate` environment.
+   It builds and scans all four targets, then verifies the ad hoc signatures inside both Mac
+   archives before retaining the bundle for 90 days. No Apple credentials are required.
 4. Credential-free `common` and four native lanes validate the exact bundle, including the command
    roster before publication. An `always()` aggregate accepts exactly five receipts with zero
    required skips.
