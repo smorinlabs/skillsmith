@@ -759,7 +759,10 @@ adjust the corresponding flag; for rate limits or unavailable service, try again
 and live skill roots without running verification or writing recovery state. Use repeatable
 `--tool`, one scope flag, or skill/path targets to narrow the report; `--file` and optional
 `--lockfile` select an explicit portable pair. Human output is the default, `--json` emits strict
-`status@1`, and `--check` exits nonzero when the selected state contains drift.
+`status@1`, and `--check` exits nonzero when the selected state contains drift. With neither a
+manifest nor a lock, otherwise healthy live skills are reported as `not declared`, not as drift;
+`status@1` counts them as `converged`. Live roots that resolve to the same directory are not
+duplicates.
 
 `plan` is read-only: it reports the operations needed to converge desired and current state but
 does not execute or apply them and does not mutate the selected manifest, lock, ledger, live roots,

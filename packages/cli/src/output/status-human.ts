@@ -142,9 +142,15 @@ const ledgerLabel = (ledger: StatusV1Dto['ledger']): string => {
   return ledger.sourceVersion === 1 ? 'v1 -> current v2' : 'current v2';
 };
 
+/** Undeclared live skills carry drift facts whenever a manifest or lock exists. */
+const isNotDeclared = (entry: StatusEntry): boolean =>
+  entry.convergence === 'converged' &&
+  entry.desired.state === 'absent' &&
+  entry.locked.state === 'absent';
+
 const entryLines = (entry: StatusEntry): readonly string[] => {
   const lines = [
-    `${display(entry.name)} — ${display(entry.convergence)}`,
+    `${display(entry.name)} — ${isNotDeclared(entry) ? 'not declared' : display(entry.convergence)}`,
     desiredLine(entry),
     lockedLine(entry),
     ...entry.facts.map((fact: StatusFact) => factLine(fact, '  ')),
@@ -185,8 +191,10 @@ export const renderStatusHuman = (dto: StatusV1Dto): string => {
     if (index < dto.entries.length - 1) lines.push('');
   });
   if (dto.entries.length > 0) lines.push('');
+  const notDeclared = dto.entries.filter(isNotDeclared).length;
+  const notDeclaredSummary = notDeclared === 0 ? '' : `, ${notDeclared} not declared`;
   lines.push(
-    `Summary — ${dto.summary.entries} skills: ${dto.summary.converged} converged, ${dto.summary.drifting} drifting; migration pending: ${dto.summary.migrationPending ? 'yes' : 'no'}`,
+    `Summary — ${dto.summary.entries} skills: ${dto.summary.converged - notDeclared} converged, ${dto.summary.drifting} drifting${notDeclaredSummary}; migration pending: ${dto.summary.migrationPending ? 'yes' : 'no'}`,
   );
   return `${lines.join('\n')}\n`;
 };

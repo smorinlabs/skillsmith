@@ -442,6 +442,29 @@ describe('EWP-CMD-STATUS-TS01', () => {
     }
   });
 
+  test('labels drift-free skills without a declaration as not declared', () => {
+    const dto = cloneGolden();
+    const undeclared = structuredClone(entryNamed(golden, 'live-only-unmanaged'));
+    for (const placement of placementsOf(undeclared)) {
+      placement.facts = (placement.facts as UnknownRecord[]).filter(
+        (fact) => fact.impact !== 'drift',
+      );
+    }
+    undeclared.convergence = 'converged';
+    dto.entries = [
+      structuredClone(entryNamed(golden, 'clean-dev')),
+      structuredClone(entryNamed(golden, 'ledger-only')),
+      undeclared,
+    ];
+    dto.summary = { entries: 3, converged: 2, drifting: 1, migrationPending: false };
+    const rendered = renderStatusHuman(validateDto(dto, 'undeclared status'));
+    expect(rendered).toContain('clean-dev — converged\n');
+    expect(rendered).toContain('live-only-unmanaged — not declared\n');
+    expect(rendered).toContain(
+      'Summary — 3 skills: 1 converged, 1 drifting, 1 not declared; migration pending: no',
+    );
+  });
+
   test('family 4: legacy configuration-only migration without desired/missing-lock drift and adjacent-lock filtering provenance', () => {
     const dto = cloneGolden();
     dto.selection = {

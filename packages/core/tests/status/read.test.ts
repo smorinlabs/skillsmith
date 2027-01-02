@@ -2781,6 +2781,97 @@ describe('G3A-01 focused status reader', () => {
     );
   });
 
+  test('reports undeclared live skills as drift only when a manifest or lock exists', () => {
+    const recorded = artifactPresent(
+      'ledger',
+      emptyLedgerModel({
+        skills: {
+          recorded: { tools: { codex: pairFor('recorded') } },
+          vanished: { tools: { codex: pairFor('vanished') } },
+        },
+      }),
+      2,
+    );
+    const live = [
+      liveInput('recorded', join(CODEX_ROOT, 'recorded')),
+      liveInput('unrecorded', join(CODEX_ROOT, 'unrecorded')),
+    ];
+    const absentManifest = { state: 'absent', artifact: 'manifest', migration: null } as const;
+    const absentLock = { state: 'absent', artifact: 'lock', migration: null } as const;
+    const driftOf = (overrides: Partial<StatusJoinInput>): Record<string, string[]> =>
+      Object.fromEntries(
+        unwrapJoin(joinInput({ ledger: recorded, live, ...overrides })).entries.map((entry) => [
+          entry.name,
+          entry.placements
+            .flatMap((placement) => placement.facts)
+            .filter((fact) => fact.impact === 'drift')
+            .map((fact) => fact.code),
+        ]),
+      );
+
+    const withoutDeclarations = {
+      recorded: [],
+      unrecorded: [],
+      vanished: ['ledger-only', 'broken-live'],
+    };
+    expect(driftOf({})).toEqual(withoutDeclarations);
+    expect(
+      driftOf({
+        request: selectedArtifactRequest(),
+        manifest: absentManifest,
+        lock: absentLock,
+      }),
+    ).toEqual(withoutDeclarations);
+
+    const withDeclarations = {
+      recorded: ['live-undeclared'],
+      unrecorded: ['live-only'],
+      vanished: ['ledger-only', 'broken-live'],
+    };
+    const manifest = manifestModel([]);
+    expect(
+      driftOf({
+        request: selectedArtifactRequest(),
+        manifest: artifactPresent('manifest', manifest, 1),
+        lock: absentLock,
+      }),
+    ).toEqual(withDeclarations);
+    expect(
+      driftOf({
+        request: selectedArtifactRequest(),
+        manifest: absentManifest,
+        lock: artifactPresent('lock', lockModel([], manifest), 1),
+      }),
+    ).toEqual(withDeclarations);
+  });
+
+  test('reports duplicate live roots only when they resolve to different directories', () => {
+    const shared = '/home/test/source/alpha';
+    const linked = (path: string, realpath: string | null): StatusLiveInput => {
+      const base = liveInput('alpha', path);
+      return {
+        ...base,
+        observation: { ...base.observation, realpath, nodeKind: 'symlink', linkTarget: realpath },
+        physicalClass: 'dev',
+      };
+    };
+    const shadowsOf = (...targets: readonly (string | null)[]) =>
+      unwrapJoin(
+        joinInput({
+          live: targets.map((target, index) => linked(`/home/test/root-${index}/alpha`, target)),
+        }),
+      ).entries.flatMap((entry) => entry.placements.map((placement) => placement.shadow.state));
+
+    expect(shadowsOf(shared, shared)).toEqual(['none', 'none']);
+    expect(shadowsOf(shared, '/home/test/other/alpha')).toEqual(['duplicate', 'duplicate']);
+    expect(shadowsOf(shared, shared, '/home/test/other/alpha')).toEqual([
+      'duplicate',
+      'duplicate',
+      'duplicate',
+    ]);
+    expect(shadowsOf(null, null)).toEqual(['duplicate', 'duplicate']);
+  });
+
   test('bounds exact-path projection to matched rows before facts, journals, and shadows', () => {
     const userPath = join(CODEX_ROOT, 'alpha');
     const projectPath = join(ROOT, '.agents', 'skills', 'alpha');

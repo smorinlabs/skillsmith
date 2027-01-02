@@ -632,15 +632,22 @@ const factsForRow = (
   classification: StatusLiveClass,
   brokenReason: StatusBrokenReason | null,
   verification: StatusVerification,
+  declarationsPresent: boolean,
 ): readonly StatusFact[] => {
   const facts: StatusFact[] = [];
   const desired = row.desired !== null;
   const ledger = row.ledger !== null;
   const live = row.live !== null;
-  if (!desired && !ledger && live) facts.push(makeFact('live-only', 'absent', 'present'));
-  else if (!desired && ledger && !live) facts.push(makeFact('ledger-only', 'absent', 'present'));
-  else if (!desired && ledger && live)
-    facts.push(makeFact('live-undeclared', 'declared', 'undeclared'));
+  if (!desired && live) {
+    // Without a manifest or lock there is no declared state for a live skill to drift from.
+    if (declarationsPresent) {
+      facts.push(
+        ledger
+          ? makeFact('live-undeclared', 'declared', 'undeclared')
+          : makeFact('live-only', 'absent', 'present'),
+      );
+    }
+  } else if (!desired && ledger) facts.push(makeFact('ledger-only', 'absent', 'present'));
   else if (desired && !ledger && !live) {
     facts.push(makeFact('ledger-missing', 'present', 'absent'));
     facts.push(makeFact('live-missing', 'present', 'absent'));
@@ -722,6 +729,11 @@ const factsForRow = (
   return sortFacts(facts);
 };
 
+const resolveToSameDirectory = (rows: readonly MutableRow[]): boolean => {
+  const target = rows[0]?.live?.observation.realpath ?? null;
+  return target !== null && rows.every((row) => row.live?.observation.realpath === target);
+};
+
 const setShadows = (entries: Map<string, MutableEntry>): void => {
   for (const entry of entries.values()) {
     const byTool = new Map<string, MutableRow[]>();
@@ -745,7 +757,7 @@ const setShadows = (entries: Map<string, MutableEntry>): void => {
             shadows: Object.freeze(userRow.path === null ? [] : [userRow.path]),
           };
         }
-      } else {
+      } else if (!resolveToSameDirectory(rows)) {
         for (const row of rows) row.shadow = { state: 'duplicate', winner: null };
       }
     }
@@ -2019,6 +2031,8 @@ export const joinStatus = (
       .filter((value) => value.desired !== null || value.locked !== null)
       .map((value) => value.name),
   );
+  const declarationsPresent =
+    input.manifest?.state === 'present' || input.lock?.state === 'present';
   const projectedEntries: StatusEntry[] = selectedEntries.map((value) => {
     value.rows.sort(rowSort);
     const placements: StatusPlacement[] = value.rows.map((row) => {
@@ -2050,6 +2064,7 @@ export const joinStatus = (
           classified.classification,
           classified.brokenReason,
           verification,
+          declarationsPresent,
         ),
       };
     });
