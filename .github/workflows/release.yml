@@ -730,15 +730,16 @@ jobs:
         env:
           GITHUB_PREFLIGHT: ${{ needs.github-preflight.result }}
         run: test "$GITHUB_PREFLIGHT" = 'success'
+      # Checkout clears the workspace on a fresh runner. Download the receipt afterwards.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.guard.outputs.sha }}
+          persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: authority-preflight-*-${{ github.run_id }}
           merge-multiple: true
           path: preflights
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.guard.outputs.sha }}
-          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.5.0
