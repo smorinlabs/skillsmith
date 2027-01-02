@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [1.1.2](https://github.com/smorinlabs/skillsmith/compare/v1.1.1...v1.1.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* **cli:** label only live skills as not declared ([a9d56a7](https://github.com/smorinlabs/skillsmith/commit/a9d56a7031a884a6b7b02cf20784204b803066e3))
+* **core:** stop reporting undeclared skills as drift ([04f4495](https://github.com/smorinlabs/skillsmith/commit/04f44959c518ba35a13f420dd739e9a83c08b2fe))
+* **core:** stop reporting undeclared skills as drift ([3f2e0b1](https://github.com/smorinlabs/skillsmith/commit/3f2e0b12af1445b7114564c0615570893b640be4))
+
 ## [1.1.1](https://github.com/smorinlabs/skillsmith/compare/v1.1.0...v1.1.1) (2027-01-02)
 
 

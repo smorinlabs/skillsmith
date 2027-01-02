@@ -2,7 +2,7 @@
 
 # SkillSmith command reference
 
-Current version: `1.1.1`
+Current version: `1.1.2`
 
 This reference is generated from the same command registry used by the parser and help output.
 
