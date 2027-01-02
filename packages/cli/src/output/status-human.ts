@@ -146,7 +146,8 @@ const ledgerLabel = (ledger: StatusV1Dto['ledger']): string => {
 const isNotDeclared = (entry: StatusEntry): boolean =>
   entry.convergence === 'converged' &&
   entry.desired.state === 'absent' &&
-  entry.locked.state === 'absent';
+  entry.locked.state === 'absent' &&
+  entry.placements.some((placement) => placement.live.state === 'present');
 
 const entryLines = (entry: StatusEntry): readonly string[] => {
   const lines = [

@@ -451,17 +451,25 @@ describe('EWP-CMD-STATUS-TS01', () => {
       );
     }
     undeclared.convergence = 'converged';
+    const historyOnly = structuredClone(undeclared);
+    historyOnly.name = 'removed';
+    for (const placement of placementsOf(historyOnly)) {
+      placement.live = { state: 'absent' };
+      placement.classification = 'absent';
+    }
     dto.entries = [
       structuredClone(entryNamed(golden, 'clean-dev')),
       structuredClone(entryNamed(golden, 'ledger-only')),
       undeclared,
+      historyOnly,
     ];
-    dto.summary = { entries: 3, converged: 2, drifting: 1, migrationPending: false };
+    dto.summary = { entries: 4, converged: 3, drifting: 1, migrationPending: false };
     const rendered = renderStatusHuman(validateDto(dto, 'undeclared status'));
     expect(rendered).toContain('clean-dev — converged\n');
     expect(rendered).toContain('live-only-unmanaged — not declared\n');
+    expect(rendered).toContain('removed — converged\n');
     expect(rendered).toContain(
-      'Summary — 3 skills: 1 converged, 1 drifting, 1 not declared; migration pending: no',
+      'Summary — 4 skills: 2 converged, 1 drifting, 1 not declared; migration pending: no',
     );
   });
 

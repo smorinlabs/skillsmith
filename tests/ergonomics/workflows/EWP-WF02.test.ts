@@ -194,7 +194,7 @@ describe('EWP-WF02', () => {
       if (entry === undefined) throw new Error('status omitted the installed no-save skill');
       expect(entry.desired).toEqual({ state: 'absent' });
       expect(entry.locked).toEqual({ state: 'absent' });
-      expect(entry.convergence).toBe('drift');
+      expect(entry.convergence).toBe('converged');
       const placement = records(entry.placements).find((candidate) => {
         const identity = candidate.identity;
         return isRecord(identity) && identity.tool === 'claude-code' && identity.scope === 'user';
@@ -208,7 +208,9 @@ describe('EWP-WF02', () => {
       const factCodes = [...records(entry.facts), ...records(placement.facts)].map(
         (fact) => fact.code,
       );
-      expect(factCodes).toContain('live-undeclared');
+      expect(factCodes).not.toContain('live-undeclared');
+      const humanStatus = await runCli(cwd, env, ['status', 'factor-scan']);
+      expect(humanStatus.stdout).toContain('factor-scan — not declared\n');
       expect(await pathKind(manifestPath)).toBe('absent');
       expect(await pathKind(lockPath)).toBe('absent');
 
