@@ -17,9 +17,9 @@ npm, Homebrew, and Apple signing start at the first signed release.
   on the Intel executable. A GoReleaser post-build hook runs `codesign` on both Mac binaries
   before GoReleaser creates the archives and computes their checksums. Snapshots and Developer ID
   builds skip this hook.
-- Local `just check` runs the ordinary checks and every tracked Bun test file exactly once, serially,
-  in a fresh Bun process. [Product CI](ci.md) distributes the tests across twelve shards and validates
-  their combined evidence before `CI result` can succeed.
+- Local `just check` runs each tracked test file once in a fresh Bun process, with up to six
+  processes by default. [Product CI](ci.md) splits the same files across twelve parallel jobs
+  and validates their combined results before `CI result` can succeed.
 - `just release-check <lane>` validates a transferred candidate in one common lane, four native lanes,
   and a credential-free aggregate.
 
@@ -62,10 +62,13 @@ The tag starts `.github/workflows/release.yml`:
    repository code and no mutation.
 3. The `candidate` job runs on `macos-15` after approval in the `release-candidate` environment.
    It builds and scans all four targets, then verifies the ad hoc signatures inside both Mac
-   archives before retaining the bundle for 90 days. No Apple credentials are required.
-4. Credential-free `common` and four native lanes validate the exact bundle, including the command
-   roster before publication. An `always()` aggregate accepts exactly five receipts with zero
-   required skips.
+   archives before retaining the bundle for 90 days. The build verifies the raw, archived and
+   npm executables are identical, so the recovery bundle omits the raw copies.
+4. `candidate-source` verifies the whole bundle and produces a separate tar file for each job.
+   Each job checks its tar file against a digest supplied through the source job's outputs
+   before extraction. Each native runner gets its archive, matching npm package, launcher and
+   metadata. The common runner gets the Linux x64 archive and metadata. All five results name
+   the same original bundle and must have zero required skips.
 5. `github-preflight` (environment `github-release`) checks the draft and any existing assets.
    `publication-ready` binds the five owner variables to the tag commit.
 6. `github-publish` (environment `github-release`) uploads missing assets, attests them, publishes
@@ -73,6 +76,17 @@ The tag starts `.github/workflows/release.yml`:
 7. `public-validation` downloads the public assets on all four runners and proves checksum,
    attestation, orientation, the command roster, the agent fleet matrix, and a clean direct
    uninstall. `public-aggregate` accepts the four receipts.
+
+The common job runs the seven local non-test checks and the live Claude Code and Codex tests.
+For a tag push it also checks the twelve parallel CI reports from the same repository's
+`main` push at the exact tag commit. It independently discovers the test files and rechecks
+every JUnit result. A failed CI run, multiple matching runs, or incomplete reports stop the
+release. If no run completes within ten minutes, or the release is manually dispatched, the
+common job runs the full local `just check` instead of depending on stored CI reports.
+
+The draft check uses the verified `SHA256SUMS` and candidate identity to compare any existing
+assets. Only the publication job receives all four archives together after validation. The
+original recovery bundle remains the source of every transfer.
 
 If an outage interrupts publication, rerun with the original candidate:
 
