@@ -32,8 +32,10 @@ Only PR-title lint is allowed to skip, and only for a push
 to `main`. The overall job uses `always()` so failed or skipped prerequisites do
 not prevent it from reporting failure. It requires no checkout or network call.
 
-Local `just check` retains the serial test terminal and the same seven non-test
-checks. CI runs those same seven commands exactly once across three parallel
+Local `just check` uses up to six test-file processes by default. Set
+`SKILLSMITH_TEST_CONCURRENCY=1` for serial execution. The [release workflow](releases.md)
+rechecks the twelve reports for the tagged commit before it accepts the parallel results.
+CI runs the seven non-test checks exactly once across three parallel
 jobs, alongside the twelve test shards:
 
 | CI job | Commands |

@@ -370,8 +370,8 @@ function assertGhReleaseNamesRepository(workflow: Workflow): void {
         );
 }
 
-// The common lane runs `just check`, whose serial test terminal refuses SKILLSMITH_E2E and a dirty
-// checkout. release-check.ts sets SKILLSMITH_E2E only for the real-tool suites, so no common step
+// Both common-lane paths require a clean checkout and refuse SKILLSMITH_E2E.
+// release-check.ts sets SKILLSMITH_E2E only for the real-tool suites, so no common step
 // may set it, and every artifact downloaded inside the checkout must land in a git-ignored path.
 function assertCommonLaneTerminalInputs(workflow: Workflow, gitignore: string): void {
   const common = job(workflow, 'common');
@@ -628,7 +628,7 @@ describe('release workflow boundary', () => {
     );
   });
 
-  test('the common lane hands just check a clean checkout and no SKILLSMITH_E2E', async () => {
+  test('the common lane starts release checks with a clean checkout and no SKILLSMITH_E2E', async () => {
     const [workflowText, gitignore] = await Promise.all([
       source('.github/workflows/release.yml'),
       source('.gitignore'),

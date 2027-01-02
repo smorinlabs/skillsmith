@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import {
   RELEASE_TARGETS,
   deriveProductionCaskFixture,
@@ -19,7 +19,7 @@ import {
   validateReleaseTagVersion,
 } from './release-gates.ts';
 import { type MacosSigning, macosLanePlan } from './release-signing.ts';
-import { parseJUnitSummary } from './run-test-files-serial.ts';
+import { parseJUnitSummary, requireCleanRepository } from './run-test-files-serial.ts';
 import { isAtLeastVersion } from './tool-versions.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
@@ -165,10 +165,34 @@ type CandidateContext = Readonly<{
   version: string;
 }>;
 
+// The source job checks the retained bundle once. Its independent job outputs
+// pin both the subset sent to this runner and the parent named in every receipt.
+export async function extractReleaseTransfer(path: string, expected: string, cwd: string) {
+  if ((await fileSha256(path)) !== expected) fail('release transfer SHA-256 mismatch');
+  await runChecked(['tar', '-xf', path], { cwd, label: 'extract verified release transfer' });
+}
+
+// The protected build proved that the raw, archived and npm executables match.
+// Restore the native executable without copying another platform's bytes.
+export async function restoreReleaseBinary(archive: string, binary: string) {
+  const result = await run(['tar', '-xOzf', archive, 'skillsmith'], { cwd: ROOT });
+  if (result.exitCode !== 0 || !result.stdout.length) fail('candidate archive lacks skillsmith');
+  await mkdir(dirname(binary), { recursive: true });
+  await writeFile(binary, result.stdout, { flag: 'wx', mode: 0o755 });
+}
+
 async function validateCandidate(): Promise<CandidateContext> {
   const candidateRoot = resolve(requiredEnvironment('SKILLSMITH_RELEASE_CANDIDATE_ROOT'));
   const bundlePath = resolve(requiredEnvironment('SKILLSMITH_RELEASE_CANDIDATE_BUNDLE'));
   const identityPath = resolve(requiredEnvironment('SKILLSMITH_CANDIDATE_IDENTITY'));
+  const split = process.env.SKILLSMITH_RELEASE_TRANSFER_SHA256 !== undefined;
+  if (split) {
+    await extractReleaseTransfer(
+      bundlePath,
+      requiredEnvironment('SKILLSMITH_RELEASE_TRANSFER_SHA256'),
+      ROOT,
+    );
+  }
   const identity = record(
     JSON.parse(await readFile(identityPath, 'utf8')) as unknown,
     'candidate identity',
@@ -190,7 +214,10 @@ async function validateCandidate(): Promise<CandidateContext> {
   if (tag !== requiredEnvironment('GITHUB_REF_NAME')) {
     fail('candidate/check-out tag mismatch');
   }
-  if ((await fileSha256(bundlePath)) !== bundleSha256) fail('candidate bundle SHA-256 mismatch');
+  const expectedBundle = split
+    ? requiredEnvironment('SKILLSMITH_RELEASE_BUNDLE_SHA256')
+    : await fileSha256(bundlePath);
+  if (expectedBundle !== bundleSha256) fail('candidate bundle SHA-256 mismatch');
   const artifactsPath = join(candidateRoot, 'artifacts.json');
   const inventory = validateGoreleaserInventory(
     JSON.parse(await readFile(artifactsPath, 'utf8')) as unknown,
@@ -205,6 +232,10 @@ async function validateCandidate(): Promise<CandidateContext> {
   }
   if (metadata.version !== version || metadata.tag !== tag || metadata.commit !== sha) {
     fail('candidate metadata identity mismatch');
+  }
+  if (split) {
+    const target = hostTargetId();
+    await restoreReleaseBinary(inventory.archives[target], inventory.binaries[target]);
   }
   return {
     candidateArtifactId: text(identity.candidateArtifactId, 'candidate artifact ID'),
@@ -580,7 +611,22 @@ async function macOSCandidate(
 }
 
 async function commonLane(candidate: CandidateContext): Promise<number> {
-  await runChecked(['just', 'check'], { cwd: ROOT, label: 'canonical just check' });
+  const evidence = process.env.SKILLSMITH_RELEASE_SHARD_EVIDENCE;
+  if (evidence) {
+    if (process.env.SKILLSMITH_E2E !== undefined) fail('ordinary checks refuse SKILLSMITH_E2E');
+    requireCleanRepository(ROOT);
+    await runChecked(['just', 'check-gates'], { cwd: ROOT, label: 'canonical non-test checks' });
+    await runChecked(
+      ['bun', 'scripts/aggregate-shard-receipts.ts', `--receipts=${evidence}`, '--shard-total=12'],
+      { cwd: ROOT, label: 'verify parallel test results against the release checkout' },
+    );
+    requireCleanRepository(ROOT);
+    if (git(['rev-parse', 'HEAD']) !== candidate.sha)
+      fail('release checkout changed during checks');
+  } else {
+    // Local invocations and retained releases may outlive the CI artifacts.
+    await runChecked(['just', 'check'], { cwd: ROOT, label: 'canonical just check' });
+  }
   const targetId = hostTargetId();
   await runBinary(candidate.inventory.binaries[targetId], candidate);
   for (const [binary, expected] of [

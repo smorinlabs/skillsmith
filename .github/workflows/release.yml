@@ -205,7 +205,10 @@ jobs:
           done
       - name: Bundle the validated build
         run: |
-          COPYFILE_DISABLE=1 /usr/bin/tar --format=pax -cf candidate-bundle.tar dist/release
+          # The build already proved raw, archived and npm executable bytes are identical.
+          COPYFILE_DISABLE=1 /usr/bin/tar --format=pax -cf candidate-bundle.tar \
+            dist/release/{artifacts.json,metadata.json,SHA256SUMS,homebrew/Casks/skillsmith.rb} \
+            dist/release/skillsmith-"$RELEASE_TAG"-*.tar.gz dist/release/npm/*.tgz
           shasum -a 256 candidate-bundle.tar > candidate-bundle.tar.sha256
       - name: Retain the private candidate for recovery
         id: candidate
@@ -317,7 +320,13 @@ jobs:
       actions: read
       contents: read
     outputs:
-      artifact-id: ${{ steps.source.outputs.artifact-id }}
+      common: ${{ steps.transfers.outputs.common }}
+      native-linux-x64: ${{ steps.transfers.outputs.native-linux-x64 }}
+      native-linux-arm64: ${{ steps.transfers.outputs.native-linux-arm64 }}
+      native-darwin-x64: ${{ steps.transfers.outputs.native-darwin-x64 }}
+      native-darwin-arm64: ${{ steps.transfers.outputs.native-darwin-arm64 }}
+      preflight: ${{ steps.transfers.outputs.preflight }}
+      publish: ${{ steps.transfers.outputs.publish }}
       bundle-sha256: ${{ steps.identity.outputs.bundle_sha256 }}
       candidate-artifact-id: ${{ steps.identity.outputs.candidate_artifact_id }}
       metadata-sha256: ${{ steps.identity.outputs.metadata_sha256 }}
@@ -372,16 +381,94 @@ jobs:
             echo "run_id=$(jq -r .runId source/candidate-identity.json)"
             echo "version=$RELEASE_VERSION"
           } >> "$GITHUB_OUTPUT"
-          rm -rf dist
-      - name: Transfer the sole validated source to all lanes
-        id: source
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - name: Split verified candidate by consumer
+        id: transfers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir transferred
+          cp source/candidate-identity.json transferred/
+          # Carry the original identity inside every transfer and send its
+          # digest separately so each job can check the bytes before extraction.
+          pack() {
+            local lane="$1" digest
+            shift
+            tar -cf "$lane.tar" transferred/candidate-identity.json "$@"
+            digest="$(sha256sum "$lane.tar" | cut -d' ' -f1)"
+            echo "$lane=$digest" >> "$GITHUB_OUTPUT"
+          }
+          root=dist/release
+          version="${RELEASE_TAG#v}"
+          metadata=("$root/artifacts.json" "$root/metadata.json")
+          archives=()
+          for target in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
+            archive="$root/skillsmith-$RELEASE_TAG-$target.tar.gz"
+            archives+=("$archive")
+            pack "native-$target" "${metadata[@]}" "$archive" \
+              "$root/npm/smorinlabs-skillsmith-$target-$version.tgz" \
+              "$root/npm/smorinlabs-skillsmith-$version.tgz"
+          done
+          pack common "${metadata[@]}" "$root/skillsmith-$RELEASE_TAG-linux-x64.tar.gz"
+          # Draft preflight only needs the verified checksums to compare occupied assets.
+          (cd "$root" && sha256sum --check SHA256SUMS)
+          pack preflight "$root/SHA256SUMS"
+          pack publish "$root/SHA256SUMS" "${archives[@]}"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: candidate-source-${{ github.run_id }}
-          path: source
+          name: transfer-common-${{ github.run_id }}
+          path: common.tar
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: transfer-native-linux-x64-${{ github.run_id }}
+          path: native-linux-x64.tar
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: transfer-native-linux-arm64-${{ github.run_id }}
+          path: native-linux-arm64.tar
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: transfer-native-darwin-x64-${{ github.run_id }}
+          path: native-darwin-x64.tar
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: transfer-native-darwin-arm64-${{ github.run_id }}
+          path: native-darwin-arm64.tar
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: transfer-preflight-${{ github.run_id }}
+          path: preflight.tar
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: transfer-publish-${{ github.run_id }}
+          path: publish.tar
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
 
   common:
     needs: [guard, candidate-source]
@@ -407,7 +494,7 @@ jobs:
           just-version: 1.50.0
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          artifact-ids: ${{ needs.candidate-source.outputs.artifact-id }}
+          name: transfer-common-${{ github.run_id }}
           path: transferred
       - name: Install dependencies without lifecycle scripts
         run: bun install --frozen-lockfile --ignore-scripts
@@ -497,18 +584,57 @@ jobs:
           if (free < 300 * 1024 * 1024) throw new Error("serial gate requires 300MB free under " + base + "; found " + free + " bytes");
           console.log(JSON.stringify({ envCapabilitiesPinned: true, strace, scratchBase: base, freeBytes: free }));
           '
+      # The main push runs CI in parallel with candidate packaging. Never use
+      # evidence for a pull request or a different commit, even on the same branch.
+      - name: Locate parallel CI for the tagged commit
+        id: ci
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.guard.outputs.sha }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..21}; do
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$RELEASE_SHA")"
+            match="$(jq -ce --arg sha "$RELEASE_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              [.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and
+                .event == "push" and .path == ".github/workflows/ci.yml" and
+                .head_repository.full_name == $repo)] |
+              if length > 1 then error("ambiguous main CI run") else .[0] // {} end
+            ' <<<"$runs")"
+            if [ "$(jq -r .status <<<"$match")" = completed ]; then
+              test "$(jq -r .conclusion <<<"$match")" = success || { echo "Main CI did not pass" >&2; exit 1; }
+              id="$(jq -er '.id | numbers' <<<"$match")"
+              echo "Using main CI run $id for $RELEASE_SHA"
+              echo "run_id=$id" >> "$GITHUB_OUTPUT"
+              echo "evidence=$RUNNER_TEMP/shard-evidence" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$attempt" != 21 ]; then sleep 30; fi
+          done
+          echo "No completed main CI within ten minutes. Running the full check locally."
+      - name: Download only the matching CI test reports
+        if: steps.ci.outputs.run_id != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.ci.outputs.run_id }}
+          pattern: test-shard-*-${{ steps.ci.outputs.run_id }}
+          path: ${{ runner.temp }}/shard-evidence
       - name: Run canonical and real Claude/Codex release-candidate compatibility gates
         env:
           GITHUB_REF_NAME: ${{ needs.guard.outputs.tag }}
           GITHUB_SHA: ${{ needs.guard.outputs.sha }}
           SKILLSMITH_CANDIDATE_IDENTITY: ${{ github.workspace }}/transferred/candidate-identity.json
           SKILLSMITH_RECEIPT_ARTIFACT_ID: pending
-          SKILLSMITH_RELEASE_CANDIDATE_BUNDLE: ${{ github.workspace }}/transferred/candidate-bundle.tar
+          SKILLSMITH_RELEASE_CANDIDATE_BUNDLE: ${{ github.workspace }}/transferred/common.tar
+          SKILLSMITH_RELEASE_BUNDLE_SHA256: ${{ needs.candidate-source.outputs.bundle-sha256 }}
+          SKILLSMITH_RELEASE_TRANSFER_SHA256: ${{ needs.candidate-source.outputs.common }}
           SKILLSMITH_RELEASE_CANDIDATE_ROOT: ${{ github.workspace }}/dist/release
           SKILLSMITH_RELEASE_RECEIPT_PATH: ${{ github.workspace }}/receipt-common.json
           SKILLSMITH_REQUIRE_GORELEASER: '1'
+          SKILLSMITH_RELEASE_SHARD_EVIDENCE: ${{ steps.ci.outputs.evidence }}
         run: |
-          tar -xf transferred/candidate-bundle.tar
           just release-check common
       - name: Upload common lane evidence
         id: evidence
@@ -564,7 +690,7 @@ jobs:
           just-version: 1.50.0
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          artifact-ids: ${{ needs.candidate-source.outputs.artifact-id }}
+          name: transfer-${{ matrix.lane }}-${{ github.run_id }}
           path: transferred
       - name: Install exact native-lifecycle tools
         run: |
@@ -578,11 +704,12 @@ jobs:
           GITHUB_SHA: ${{ needs.guard.outputs.sha }}
           SKILLSMITH_CANDIDATE_IDENTITY: ${{ github.workspace }}/transferred/candidate-identity.json
           SKILLSMITH_RECEIPT_ARTIFACT_ID: pending
-          SKILLSMITH_RELEASE_CANDIDATE_BUNDLE: ${{ github.workspace }}/transferred/candidate-bundle.tar
+          SKILLSMITH_RELEASE_CANDIDATE_BUNDLE: ${{ github.workspace }}/transferred/${{ matrix.lane }}.tar
+          SKILLSMITH_RELEASE_BUNDLE_SHA256: ${{ needs.candidate-source.outputs.bundle-sha256 }}
+          SKILLSMITH_RELEASE_TRANSFER_SHA256: ${{ needs.candidate-source.outputs[matrix.lane] }}
           SKILLSMITH_RELEASE_CANDIDATE_ROOT: ${{ github.workspace }}/dist/release
           SKILLSMITH_RELEASE_RECEIPT_PATH: ${{ github.workspace }}/receipt-native.json
         run: |
-          tar -xf transferred/candidate-bundle.tar
           just release-check '${{ matrix.lane }}'
       - name: Upload native lane evidence
         id: evidence
@@ -673,8 +800,15 @@ jobs:
           path: validation
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          artifact-ids: ${{ needs.candidate-source.outputs.artifact-id }}
+          name: transfer-preflight-${{ github.run_id }}
           path: transferred
+      - name: Verify and extract the preflight transfer
+        env:
+          EXPECTED_SHA256: ${{ needs.candidate-source.outputs.preflight }}
+        run: |
+          set -eu
+          test "$(sha256sum transferred/preflight.tar | cut -d' ' -f1)" = "$EXPECTED_SHA256"
+          tar -xf transferred/preflight.tar
       - name: Preflight exact draft/public release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -683,18 +817,26 @@ jobs:
           set -eu
           test -s validation/validation-aggregate.json
           test -s transferred/candidate-identity.json
-          tar -xf transferred/candidate-bundle.tar
           gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > release.json
           test "$(jq -r .tag_name release.json)" = "$RELEASE_TAG"
           test "$(jq -r .prerelease release.json)" = 'false'
-          find dist/release -maxdepth 1 -type f \( -name "skillsmith-$RELEASE_TAG-*.tar.gz" -o -name SHA256SUMS \) -printf '%f\n' | sort > expected-assets.txt
+          jq -e --slurpfile identity transferred/candidate-identity.json '
+            .status == "passed" and .receiptCount == 5 and
+            .candidateArtifactId == $identity[0].candidateArtifactId and
+            .candidateBundleSha256 == $identity[0].candidateBundleSha256 and
+            .candidateMetadataSha256 == $identity[0].candidateMetadataSha256 and
+            .sha == $identity[0].sha and .tag == $identity[0].tag and .version == $identity[0].version
+          ' validation/validation-aggregate.json >/dev/null
+          (cd dist/release && awk '1' SHA256SUMS && sha256sum SHA256SUMS) > preflight-checksums.txt
+          awk '{print $2}' preflight-checksums.txt | sort > expected-assets.txt
           test "$(wc -l < expected-assets.txt | tr -d ' ')" = '5'
           jq -r '.assets[].name' release.json | sort > current-assets.txt
           while IFS= read -r name; do
             grep -Fxq "$name" expected-assets.txt || { echo "unexpected GitHub release asset: $name" >&2; exit 1; }
             asset_id="$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .id' release.json)"
             gh api "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" -H 'Accept: application/octet-stream' > "$RUNNER_TEMP/$name"
-            cmp "$RUNNER_TEMP/$name" "dist/release/$name"
+            expected="$(awk -v name="$name" '$2 == name {print $1}' preflight-checksums.txt)"
+            test "$(sha256sum "$RUNNER_TEMP/$name" | cut -d' ' -f1)" = "$expected"
           done < current-assets.txt
           if [ "$(jq -r .draft release.json)" = 'true' ]; then
             state=draft-exact
@@ -793,12 +935,19 @@ jobs:
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          artifact-ids: ${{ needs.candidate-source.outputs.artifact-id }}
+          name: transfer-publish-${{ github.run_id }}
           path: transferred
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           artifact-ids: ${{ needs.publication-ready.outputs.artifact-id }}
           path: ready
+      - name: Verify and extract the publish transfer
+        env:
+          EXPECTED_SHA256: ${{ needs.candidate-source.outputs.publish }}
+        run: |
+          set -eu
+          test "$(sha256sum transferred/publish.tar | cut -d' ' -f1)" = "$EXPECTED_SHA256"
+          tar -xf transferred/publish.tar
       - name: Upload only missing exact assets and reject occupied mismatches
         env:
           GH_TOKEN: ${{ github.token }}
@@ -813,7 +962,6 @@ jobs:
             .candidateMetadataSha256 == $identity[0].candidateMetadataSha256 and
             .sha == $identity[0].sha and .tag == $identity[0].tag and .version == $identity[0].version
           ' ready/publication-ready.json >/dev/null
-          tar -xf transferred/candidate-bundle.tar
           gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > release.json
           test "$(jq -r .tag_name release.json)" = "$RELEASE_TAG"
           find dist/release -maxdepth 1 -type f \( -name "skillsmith-$RELEASE_TAG-*.tar.gz" -o -name SHA256SUMS \) -printf '%f\n' | sort > expected-assets.txt

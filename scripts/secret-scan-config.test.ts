@@ -24,14 +24,24 @@ test('installers, executable version checks, and release validation use the same
   }
 });
 
-test('ordinary and common-release CI provision both scanners before the canonical check', () => {
-  for (const file of ['.github/workflows/ci.yml', '.github/workflows/release.yml']) {
-    const content = readFileSync(join(root, file), 'utf8');
-    const section = file.endsWith('/ci.yml')
-      ? content.split('  native-receipt:')[0]
-      : content.split('  common:')[1].split('  native:')[0];
-    for (const tool of ['gitleaks', 'trufflehog'])
-      expect(section).toContain(`./scripts/install-${tool}.sh`);
+test('ordinary and common-release CI provision both scanners before their checks', () => {
+  for (const [file, job, check] of [
+    ['ci.yml', 'fast-static', 'just secrets'],
+    ['ci.yml', 'ordinary-check', 'bun scripts/install-ci-agent-tools.ts'],
+    ['ci.yml', 'test-shard', 'bun scripts/run-test-files-shard.ts'],
+    ['release.yml', 'common', 'just release-check common'],
+  ]) {
+    const content = readFileSync(join(root, '.github/workflows', file), 'utf8');
+    const { jobs } = Bun.YAML.parse(content) as {
+      jobs: Record<string, { steps: { run?: string }[] }>;
+    };
+    const steps = jobs[job].steps;
+    const checkIndex = steps.findIndex((step) => step.run?.includes(check));
+    expect(checkIndex).toBeGreaterThan(0);
+    for (const tool of ['gitleaks', 'trufflehog']) {
+      const install = `./scripts/install-${tool}.sh`;
+      expect(steps.slice(0, checkIndex).some((step) => step.run?.includes(install))).toBe(true);
+    }
   }
   const hooks = readFileSync(join(root, 'lefthook.yml'), 'utf8');
   expect(hooks).toContain('run: ./scripts/check-gitleaks.sh pre-push\n      use_stdin: true');
