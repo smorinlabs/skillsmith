@@ -308,6 +308,25 @@ function assertGuardInstallsWorkspace(workflow: Workflow): void {
   );
 }
 
+// Checkout clears the workspace on a fresh runner, including any downloaded receipts.
+function assertPreflightSurvivesCheckout(workflow: Workflow): void {
+  const steps = job(workflow, 'publication-ready').steps ?? [];
+  const checkout = steps.findLastIndex((step) => step.uses?.startsWith('actions/checkout@'));
+  const download = steps.findIndex(
+    (step) =>
+      step.uses?.startsWith('actions/download-artifact@') &&
+      step.with?.path === 'preflights' &&
+      step.with?.pattern === 'authority-preflight-*-${{ github.run_id }}',
+  );
+  const seal = steps.findIndex((step) =>
+    step.run?.includes('validateGithubOnlyPublicationReadiness'),
+  );
+  boundary(
+    checkout >= 0 && checkout < download && download < seal,
+    'publication-ready must check out before downloading and sealing preflights',
+  );
+}
+
 // Exactly one of the candidate jobs runs, so the other is always skipped. GitHub's implicit
 // success() skips a job when any ancestor was skipped, even through an always() job, so every
 // downstream job needs an explicit condition on its own direct needs.
@@ -572,6 +591,18 @@ describe('release workflow boundary', () => {
     const guard = job(missing, 'guard');
     guard.steps = guard.steps?.filter((step) => !(step.run ?? '').includes('bun install'));
     expect(() => assertGuardInstallsWorkspace(missing)).toThrow('install the locked workspace');
+  });
+
+  test('publication-ready keeps the downloaded preflight until the receipt is sealed', async () => {
+    const workflow = parse(await source('.github/workflows/release.yml'));
+    assertPreflightSurvivesCheckout(workflow);
+
+    const steps = job(workflow, 'publication-ready').steps ?? [];
+    const checkout = steps.findIndex((step) => step.uses?.startsWith('actions/checkout@'));
+    const download = steps.findIndex((step) => step.with?.path === 'preflights');
+    const moved = steps.splice(checkout, 1);
+    steps.splice(download, 0, ...moved);
+    expect(() => assertPreflightSurvivesCheckout(workflow)).toThrow('check out before downloading');
   });
 
   test('a skipped candidate job does not skip the jobs after candidate-source', async () => {
