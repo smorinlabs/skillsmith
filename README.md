@@ -761,8 +761,8 @@ and live skill roots without running verification or writing recovery state. Use
 `--lockfile` select an explicit portable pair. Human output is the default, `--json` emits strict
 `status@1`, and `--check` exits nonzero when the selected state contains drift. With neither a
 manifest nor a lock, otherwise healthy live skills are reported as `not declared`, not as drift;
-`status@1` counts them as `converged`. Live roots that resolve to the same directory are not
-duplicates.
+`status@1` counts them as `converged`. Live roots are not duplicates when all of them resolve to the
+same directory.
 
 `plan` is read-only: it reports the operations needed to converge desired and current state but
 does not execute or apply them and does not mutate the selected manifest, lock, ledger, live roots,
