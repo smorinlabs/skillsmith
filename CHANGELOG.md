@@ -4,6 +4,34 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [1.1.0](https://github.com/smorinlabs/skillsmith/compare/v1.0.0...v1.1.0) (2027-01-01)
+
+
+### Features
+
+* add borg1 lifecycle and verification support ([4a8705a](https://github.com/smorinlabs/skillsmith/commit/4a8705a9d8ab3b0f8661a8e59add15f1c999ae79))
+* add borg1 lifecycle and verification support ([5572471](https://github.com/smorinlabs/skillsmith/commit/557247116f67b5704167af2d290ac9d6f12f350e))
+
+
+### Bug Fixes
+
+* **core:** harden borg1 verifier error handling, cleanup, install hint, and docs ([9d768b9](https://github.com/smorinlabs/skillsmith/commit/9d768b96817c06505f767dc04d8d8a23fb5d2a30))
+* **core:** read ledgers larger than 20,000 nodes ([8cf6d49](https://github.com/smorinlabs/skillsmith/commit/8cf6d49346bc079dd88c33a50bdf6d0a836ec637))
+* **core:** read ledgers larger than 20,000 nodes ([d884caf](https://github.com/smorinlabs/skillsmith/commit/d884caf5db31522207c7077e8dab05fdec35920a))
+* **core:** scan status and doctor reports in full ([0846919](https://github.com/smorinlabs/skillsmith/commit/08469199e3da9fae956d0d507b6059188ff46b60))
+* **core:** scan status and doctor reports in full ([9cb9f17](https://github.com/smorinlabs/skillsmith/commit/9cb9f173b5bdcd4f82d346310ab321bffa259100))
+* **core:** update js-yaml to 3.15.3 ([4c31ba9](https://github.com/smorinlabs/skillsmith/commit/4c31ba935afa3cd235abc96c19ecca5794a49f31))
+* pin cross-spawn override to ^7.1.1 for three advisories ([0c8c2db](https://github.com/smorinlabs/skillsmith/commit/0c8c2db2019038fd3892b854f1c9455451e142e6))
+* **release:** sign macOS binaries before packaging ([27584ed](https://github.com/smorinlabs/skillsmith/commit/27584edede5b51ed2b9cea4aae1efd0d3f982d12))
+* **release:** sign macOS binaries before packaging ([88ff38f](https://github.com/smorinlabs/skillsmith/commit/88ff38f65c8b9f2f3bdf2c35314c9333e55071ac))
+
+
+### Performance Improvements
+
+* cache hermetic fixtures and parallelize recovery and release builds ([fc4e201](https://github.com/smorinlabs/skillsmith/commit/fc4e2012c19c18b090e9084e6aae7b75e0481261))
+* **core:** eliminate redundant codec, redaction, and ledger-writer overhead ([6787221](https://github.com/smorinlabs/skillsmith/commit/678722167c15fc2e712811b5b4dc96f94ed95b5d))
+* cut CI wall clock from ~7.5m to ~3m with caching and parallelism ([ca63f2c](https://github.com/smorinlabs/skillsmith/commit/ca63f2c292e69bc379060285c9c3a8190549871d))
+
 ## [1.0.0](https://github.com/smorinlabs/skillsmith/compare/v0.7.0...v1.0.0) (2026-11-26)
 
 
