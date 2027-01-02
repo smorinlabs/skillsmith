@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [1.1.1](https://github.com/smorinlabs/skillsmith/compare/v1.1.0...v1.1.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **release:** preserve the preflight receipt across checkout ([d9514b5](https://github.com/smorinlabs/skillsmith/commit/d9514b537c489f67055d776bcfe5fb72f280597d))
+* **release:** preserve the preflight receipt across checkout ([3a8eff6](https://github.com/smorinlabs/skillsmith/commit/3a8eff67fdb0f44943e91a53a9b22734c25540c4))
+
 ## [1.1.0](https://github.com/smorinlabs/skillsmith/compare/v1.0.0...v1.1.0) (2027-01-01)
 
 
